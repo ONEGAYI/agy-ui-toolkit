@@ -1,6 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="AGY UI Toolkit">
-  <rect x="3" y="3" width="58" height="58" rx="15" fill="#122632" stroke="#4E6B79" stroke-width="2"/>
-  <path d="M16 20h17M16 30h12M16 40h9" fill="none" stroke="#EFF7FA" stroke-width="4" stroke-linecap="round"/>
-  <path d="M47 19v16a9 9 0 0 1-9 9h-5m0 0 6-6m-6 6 6 6" fill="none" stroke="#76F0C5" stroke-width="4"
-    stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="24 24 208 208" role="img" aria-labelledby="agy-ui-toolkit-title">
+  <title id="agy-ui-toolkit-title">AGY UI Toolkit</title>
+  <defs>
+    <path id="layer-amber" d="M57.6 144.26A9 9 0 0 1 65.78 139H157.99A9 9 0 0 1 166.18 151.74L142.4 203.74A9 9 0 0 1 134.22 209H42.01A9 9 0 0 1 33.82 196.26Z"/>
+    <path id="layer-blue" d="M85.6 98.26A9 9 0 0 1 93.78 93H185.99A9 9 0 0 1 194.18 105.74L170.4 157.74A9 9 0 0 1 162.22 163H70.01A9 9 0 0 1 61.82 150.26Z"/>
+    <path id="layer-mint" d="M113.6 52.26A9 9 0 0 1 121.78 47H213.99A9 9 0 0 1 222.18 59.74L198.4 111.74A9 9 0 0 1 190.22 117H98.01A9 9 0 0 1 89.82 104.26Z"/>
+    <clipPath id="clip-amber"><use href="#layer-amber"/></clipPath>
+    <clipPath id="clip-blue"><use href="#layer-blue"/></clipPath>
+  </defs>
+  <use href="#layer-amber" fill="#FFB547"/>
+  <use href="#layer-blue" fill="#4C7DFF"/>
+  <use href="#layer-blue" fill="#2E36A8" clip-path="url(#clip-amber)"/>
+  <use href="#layer-mint" fill="#3DDC97"/>
+  <use href="#layer-mint" fill="#03A384" clip-path="url(#clip-blue)"/>
+  <rect x="119.4" y="64.75" width="22" height="6.5" rx="3.25" fill="#FFFFFF"/>
+  <circle cx="150.4" cy="68" r="3.6" fill="#FFFFFF"/>
 </svg>
