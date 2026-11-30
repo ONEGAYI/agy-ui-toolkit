@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="AGY UI Toolkit">
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="#122632" stroke="#4E6B79" stroke-width="2"/>
+  <path d="M16 20h17M16 30h12M16 40h9" fill="none" stroke="#EFF7FA" stroke-width="4" stroke-linecap="round"/>
+  <path d="M47 19v16a9 9 0 0 1-9 9h-5m0 0 6-6m-6 6 6 6" fill="none" stroke="#76F0C5" stroke-width="4"
+    stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
