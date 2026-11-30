@@ -1,77 +1,152 @@
 # AGY UI Toolkit
 
-切回 Antigravity 会话时，原生界面会重建消息列表并滚到底部。`scroll-keeper` 记住每个会话正在看的消息和它离视口顶部的距离；再次打开会话时恢复这一位置。原来就贴底的会话继续交给 AGY 跟随最新消息。
+![AGY UI Toolkit 首屏横幅](docs/images/hero-banner.png)
 
-## 工作方式
+切走看一眼别的对话、对比一个方案，再切回 Antigravity 长会话——消息列表又重建并滚到了最底部，刚才正在核对的那段代码和报错日志瞬间不见。
 
-```text
-Antigravity 宿主 ── stdio ── MCP Server ── 配置 / 滚动记录 JSON
-                                │
-                          CDP Supervisor
-               DevToolsActivePort → /json/version → /json/list
-                                │
-                  每个主 UI target 一条 WebSocket
-                                │
-                     ModuleRegistry 页面脚本
-                                │
-            scroll-keeper → 各会话的真实滚动视口
-                └── 位置快照经 Runtime binding 返回宿主
-```
+**AGY UI Toolkit** 是面向 **Google Antigravity**（AGY）桌面端的可扩展 CDP 增强插件。内置首个核心模块 `scroll-keeper`，无依赖单进程 Node.js 启动即随宿主常驻，自动记住每个会话你真正看到哪一步、距离视口顶部多少像素；切走再回来原位续看，而原本就在底部的会话继续顺滑跟底。
 
-分屏中的两个视口各自恢复。锚点还没加载时，模块可以在限额内触发 AGY 自带的历史翻页；找不到锚点就按像素或比例兜底。目标仍在贴底阈值内时，恢复会持续防止原生跟底，直到超时或目标脱离阈值并收敛。会话面板内的滚轮、触控、点击或滚动键会立即让权；滚动侧栏不会中断会话恢复。
+## 为什么选择 AGY UI Toolkit
+
+- **锚点级还原，不怕长对话动态加载**：不只记一个脆弱的 `scrollTop` 像素值——优先记录 `[data-step-index]` 消息锚点与视口顶部偏移，并以像素和滚动比例兜底；就算切回后历史列表只加载末尾切片、整体高度重排数百像素，仍能精准对齐同一条消息。
+- **自动触发历史翻页，拉回更早进度**：AGY 长会话重新挂载时默认仅渲染末尾切片（实测常见 `startIndex: -50`）。当目标锚点位于更早页面时，`scroll-keeper` 会自动滚顶触发原生 `IntersectionObserver` 哨兵拉取历史，在限额内把你看到的旧消息拉回来。
+- **抗住原生跟底，又不抢人手操作**：切回恢复窗口内持续抑制 AGY 原生的 `useLayoutEffect` 与 `ResizeObserver`（~70px 阈值）自动滚底，直到误差收敛到 `≤ 2px` 维持 `settleMs`；只要你在会话面板内轻推滚轮、触控、点击或按滚动键，立刻交还控制权，而滚动侧栏绝不误中断。
+- **贴底会话零打扰，双分屏各自独立**：原本停在底部的会话（默认 `distFromBottom ≤ 72px`）继续交给原生自动跟底，流式输出不断；分屏模式下多个 `[data-testid="conversation-view"]` 按各自 `cascadeId` 独立保存与恢复，键盘让权只作用于路由 `focused` 面板。
+- **零外部 npm 依赖，安全可控**：纯 Node.js ≥22 标准库 + 内置 `fetch` / `WebSocket` 驱动，同时作为常驻 MCP Server、Agent 技能和独立 CLI 运行；仅访问本机回环 CDP，**不采集、不保存任何对话正文或敏感凭证**。
+
+## 隔离宿主与 CDP 探针实机展示
+
+以下画面与数据均采集自 **独立隔离的 Antigravity 2.36.0 桌面端宿主**（独立 `userDataDir`、官方 `--use_mocked_data` 200 步长会话与独立 `AGY_UI_TOOLKIT_DATA_DIR`），由真实鼠标滚轮与点击驱动，并通过本机 CDP 探针实时测得。
+
+### 1. 实机录制：原生滚底对照 vs. `scroll-keeper` 自动翻页原位回归
+
+![隔离宿主实机切换对比动图](docs/images/scroll-restore-demo.gif)
+
+1. **前段**（无插件对照）：在 200 步长会话中向上翻阅到第 167 步，点击切换到第二个会话，再点回第一个会话——原生视口重建后瞬间滚至末尾第 195 步（`distFromBottom = 0px`），进度消失。
+2. **后段**（开启 `scroll-keeper`）：继续上翻加载出更早历史至 `step #129`（超出初始末尾切片），切到贴底的第二个会话查看（其自身保持 `distFromBottom = 0px` 正常跟底），再点回第一个会话——模块发现目标锚点未挂载后自动触顶翻页、抑制原生跟底，稳定回到 **第 129 步**（顶部偏移误差 0.17px）。
+
+### 2. 前后截图对比：从 `step #195` 拉回原阅读点 `step #129`
+
+![原生重置与 scroll-keeper 原位恢复前后对比](docs/images/before-after.png)
+
+### 3. 分屏独立恢复实测与 MCP 工具返回
+
+![双分屏隔离实测与 MCP 探针观测数据](docs/images/split-and-probe.png)
+
+| 实测场景 | 离开或分屏前实测 | 切回 / 分屏重排后实测 | 观测结果 |
+| --- | --- | --- | --- |
+| 原生切换返回（未启插件） | `step #167`，距顶 `-43px` | `step #195`，`scrollTop = 4930px`（`distFromBottom = 0px`） | 原位置丢失 |
+| 跨翻页历史恢复 | `step #129`（`+142px`），高度 `12428px` | 自动扩展 `165..199 → 93..199`，`scrollTop = 4041.3px`、`step #129`（`+142.17px`） | **0.17px** 误差 |
+| 双分屏左栏（窄屏重排） | `step #129`（`+142px`），宽度 `1015px` | 宽度缩至 `508px`、`scrollHeight` 增至 `13268px`，仍停 `step #129`（`+144.33px`） | **2.33px** 误差 |
+| 贴底会话对照组 | `distFromBottom = 0px` | `distFromBottom = 0px`，保持原生跟随 | **零干预** |
 
 ## 本地安装与启用
 
-1. 在仓库根目录使用 Node.js ≥22，打开 AGY，并运行 `node src/cli.mjs doctor`。候选窗口应大于 0。
-2. 先用 PowerShell 7 预览安装清单。`[DryRun][Copy]` 列出将复制的文件，`[DryRun][Remove]` 列出将删除的旧文件和目录，预览不修改安装目录。确认后，**由你手动**运行第二条命令。默认目标是 `%USERPROFILE%\.gemini\config\plugins\agy-ui-toolkit`。可用 `-TargetDir` 指定本地专用安装目录，但不能选源码仓库、其子目录或上级目录。安装会删除清单之外的文件和空目录，并拒绝目标路径上的联接或符号链接；更新文件时原子替换目标，不会沿硬链接改写旁路文件。
+### 1. 环境与端口预检
 
-   ```powershell
-   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1 -DryRun
-   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1
-   ```
-
-3. 重启 AGY，在其插件或 MCP 管理中确认 `AGY UI Toolkit` 的 `toolkit` 服务已启用。宿主用 `mcp_config.json` 中的 `${PLUGIN_ROOT}/src/index.mjs` 启动 Node。调用 `toolkit_status`，在 `cdp.connectedTargets` 确认窗口已连接且当前页面已确认挂载；随后在一个长会话向上滚动，再切换回来验收。
-
-默认启用 `scroll-keeper`，无需安装 npm 依赖。不使用 MCP 时才用 `run`，不要同时启动两个实例管理同一个 AGY 窗口或数据目录。
-
-## MCP 工具
-
-| 工具 | 用法 |
-| --- | --- |
-| `toolkit_status` | 查看端口、候选数、成功挂载的窗口及模块状态。 |
-| `toolkit_configure` | 传 `{}` 查看配置；传局部 JSON 补丁更新并同步。改变端口来源会触发重连。 |
-| `scroll_keeper_list` | 默认按时间倒序列出记录；可传 `{"cascadeId":"<id>"}` 查一条。 |
-| `scroll_keeper_clear` | 传 `{"cascadeId":"<id>"}` 或 `{"all":true}`，先清理磁盘记录，再同步在线窗口的页内缓存。晚到的旧记录不会写回。 |
-| `toolkit_reattach` | 补报已采集的进度后断开 CDP 会话，立即重新发现并挂载各主 UI 窗口。 |
-
-修改配置与清理缓存都会返回 `sync`：`total` 表示本轮尝试同步的窗口数，`synced` 是成功数，`failedTargetIds` 列出未同步的窗口。更换端口来源时按重新发现的候选统计；在线窗口同步失败后，会在同文档导航、CDP 发现或断线重连时补齐配置与快照。重连补报保留原采集时间，不会把清盘前的快照当作新进度。
-
-例如，要保留恢复但不自动翻页，调用 `toolkit_configure`：
-
-```json
-{"modules":{"scroll-keeper":{"autoPaginateHistory":false}}}
-```
-
-默认底部阈值为 72px，最多保存 200 个会话；`restoreWindowMs` 为 1500、`settleMs` 为 350。历史翻页最多 8 次、6000ms，两次探测无进展即停止。可把 `modules.scroll-keeper.enabled` 设为 `false` 暂停模块，已有记录保留。
-
-## CLI
+确认本机已安装 Node.js ≥22，在运行中的 Antigravity 环境下于本仓库根目录执行只读预检：
 
 ```powershell
-node src/cli.mjs doctor                         # 只读：端口、候选窗口、数据目录权限预检
-node src/cli.mjs list --json                    # 只读：磁盘记录（不带 --json 则为简表）
-node src/cli.mjs clear --cascade-id '会话ID'    # 替换为实际的会话 ID
-node src/cli.mjs clear --all                    # 清全部磁盘记录
-node src/cli.mjs run                            # 独立挂载，Ctrl+C 停止
+node src/cli.mjs doctor
 ```
 
-MCP 在运行时请用 `scroll_keeper_clear`，以免 CLI 只清磁盘、在线窗口仍持有旧记录。`run` 会注入页面脚本；只是排查 CDP 时用 `doctor`。
+输出中的候选窗口数应大于 `0`（确认 AGY 以 `--remote-debugging-port=0` 启动，且 `%APPDATA%\Antigravity\DevToolsActivePort` 可读）。`doctor` 不会修改数据目录，也不会连接页面 WebSocket。
 
-## 排障与数据边界
+### 2. 镜像安装到本地插件目录
 
-- **找不到端口**：确认 AGY 进程已用 `--remote-debugging-port=0` 启动，检查 `%APPDATA%\Antigravity\DevToolsActivePort`。若端口另有来源，设置 `activePortFileOverride` 或 `cdpPortOverride`；设回 `null` 恢复默认发现。
-- **候选存在但未连接**：`doctor` 只请求两个本地 HTTP 端点，不建 WebSocket，不能校验页内标记。已启用插件时，用 `toolkit_status` 看挂载状态；同文档导航时若宿主标记消失，窗口也会从 `connectedTargets` 移除。必要时执行 `toolkit_reattach`。协议日志在 stderr。
-- **恢复位置偏差**：锚点未加载时只能翻页或按位置兜底。页面布局或选择器变化可能使恢复失效；AGY 2.36.0 的 DOM 契约详见源码仓库 `docs/cdp-architecture.md`。
-- 数据目录按 `AGY_UI_TOOLKIT_DATA_DIR`、`PLUGIN_DATA`、`%LOCALAPPDATA%\agy-ui-toolkit`、`~/.local/share/agy-ui-toolkit` 顺序选择。`config.json` 存配置；`scroll-positions.json` 只存会话 ID、锚点、坐标和时间，不存对话正文或 CDP URL。
-- 只访问 loopback CDP，诊断 URL 不含查询参数和片段。不要把 CDP 端口暴露给其他机器。`doctor` 不写入数据目录；权限预检不会创建文件。
+先用 PowerShell 7 运行 `-DryRun` 预览安装清单，确认无误后再**由你手动执行**正式安装。默认目标为 `%USERPROFILE%\.gemini\config\plugins\agy-ui-toolkit`：
 
-开发验证：将 Node 和 `pwsh` 加入 PATH，然后运行 `node --test tests/*.test.mjs`。注入测试使用模拟环境，安装测试使用仓库内的临时目录。
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1 -DryRun
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1
+```
+
+安装脚本会自动清理目标目录内清单之外的旧文件与空目录，只复制插件运行所需文件（不包含 `docs/` 等说明素材），拒绝目标路径上的联接或符号链接，并原子替换目标文件。可用 `-TargetDir` 指定其他独立安装目录，但不可指向源码仓库及其子目录或上级目录。
+
+### 3. 重启 AGY 并完成验收
+
+重启 Antigravity 桌面端，在插件或 MCP 管理中确认 `AGY UI Toolkit` 的 `toolkit` 服务已启用。宿主会通过 `mcp_config.json` 启动常驻 Node 进程并自动挂载所有主 UI 窗口。
+
+你可以直接在对话中对 Agent 说出 `plugin.json` 内置的常用指令：
+
+- 「**查看 AGY UI Toolkit 的连接状态和已保存的会话数量**」
+- 「**列出最近保存的会话滚动位置**」
+- 「**关闭历史自动翻页，保留会话滚动恢复**」
+
+在 `toolkit_status` 的 `cdp.connectedTargets` 确认主窗口已挂载后，任意打开一个长会话向上滚动一段距离，切换到其他会话再切回即可看到效果。
+
+> [!TIP]
+> 默认即开启 `scroll-keeper`，无需安装任何 npm 依赖。仅在不使用 MCP 时才需使用 `node src/cli.mjs run`；请勿同时启动两个实例管理同一个 AGY 窗口或同一份数据目录。
+
+## MCP 工具与在线调优
+
+| 工具名 | 作用与参数说明 |
+| --- | --- |
+| `toolkit_status` | 查看当前 CDP 端口、候选窗口数、已确认挂载的 `connectedTargets` 与模块状态。 |
+| `toolkit_configure` | 传 `{}` 查看当前配置；传局部 JSON 补丁实时更新并广播同步；变更端口来源会触发重连。 |
+| `scroll_keeper_list` | 默认按更新时间倒序列出滚动记录；可传 `{"cascadeId":"<id>"}` 查询单个会话。 |
+| `scroll_keeper_clear` | 传 `{"cascadeId":"<id>"}` 或 `{"all":true}` 先删除磁盘记录，再同步清空在线窗口缓存并阻断迟到回写。 |
+| `toolkit_reattach` | 先补报已采集快照再断开现有 CDP 会话，随后立即重新发现并挂载各主 UI 窗口。 |
+
+修改配置与清理缓存均会返回 `sync` 同步摘要（`total`、`synced` 与 `failedTargetIds`）；如果某个在线窗口暂时未同步成功，会在后续同文档导航、CDP 发现或断线重连时自动补齐配置并清理旧缓存，重连补报会保留原采集时间戳。
+
+例如，保留滚动恢复但关闭历史自动翻页，可通过 `toolkit_configure` 传入：
+
+```json
+{
+  "modules": {
+    "scroll-keeper": {
+      "autoPaginateHistory": false
+    }
+  }
+}
+```
+
+### 默认参数一览（`modules.scroll-keeper`）
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否启用滚动位置保存与恢复（设为 `false` 仅暂停，保留磁盘记录） |
+| `bottomThresholdPx` | `72` | 距底部不大于该阈值视作“贴底会话”，切回不干预原生跟底 |
+| `maxSavedConversations` | `200` | 最多保留的会话记录条数，按最近更新淘汰旧记录 |
+| `restoreWindowMs` | `1500` | 切回后最长护航恢复时间窗口（毫秒） |
+| `settleMs` | `350` | 锚点误差维持 `≤ 2px` 后收敛稳定的确认时长（毫秒，不得超过 `restoreWindowMs`） |
+| `autoPaginateHistory` | `true` | 目标锚点比已渲染列表更早时是否自动触顶触发 AGY 历史翻页 |
+| `maxPaginateSteps` | `8` | 单次恢复允许触发历史翻页的最大步数 |
+| `paginateTimeoutMs` | `6000` | 单次历史翻页阶段的总超时上限（毫秒） |
+
+## 独立 CLI 用法
+
+```powershell
+node src/cli.mjs doctor                         # 只读：检查 Node、端口、候选窗口与数据目录权限
+node src/cli.mjs list --json                    # 只读：查看磁盘滚动记录（去掉 --json 输出精简表格）
+node src/cli.mjs clear --cascade-id <会话ID>    # 清理指定会话磁盘记录（建议停用 MCP 后使用）
+node src/cli.mjs clear --all                    # 清理全部磁盘记录
+node src/cli.mjs run                            # 无 MCP 场景下独立挂载，Ctrl+C 退出
+```
+
+当 MCP 正在运行时，请优先使用 `scroll_keeper_clear`，以免 CLI 只删除了磁盘记录而在线页面缓存仍持有旧快照；日常仅排查 CDP 连通性请运行只读 `doctor`，无需启动 `run`。
+
+## 排障、测试与数据边界
+
+<details>
+<summary>展开查看排查清单、测试运行方式与隐私数据边界</summary>
+
+1. **找不到 CDP 端口**：确认 AGY 进程包含 `--remote-debugging-port=0` 启动参数，并核对 `%APPDATA%\Antigravity\DevToolsActivePort`。若使用自定义调试来源，可在 `toolkit_configure` 中设置 `activePortFileOverride` 或 `cdpPortOverride`；设回 `null` 即恢复默认自动发现。
+2. **有候选窗口但 `connectedTargets` 为空**：`doctor` 仅请求 `/json/version` 与 `/json/list` 两个本地 HTTP 端点，不建 WebSocket 也不校验页内宿主标记（`#root .agy-shell` 或 `[data-testid="conversation-view"]`）。已启用插件时，请调用 `toolkit_status` 确认挂载状态，必要时执行 `toolkit_reattach`，详细诊断日志输出在 stderr。
+3. **恢复位置偶发偏差**：若历史锚点尚未被 AGY 加载且达到翻页限制，模块会退回像素或比例估算；若 AGY 大版本更新调整了核心 DOM 选择器，请参阅 [CDP 架构与契约文档](docs/cdp-architecture.md) 核对页面节点约定。
+4. **数据与网络安全边界**：
+   - 数据目录按 `AGY_UI_TOOLKIT_DATA_DIR`、`PLUGIN_DATA`、`%LOCALAPPDATA%\agy-ui-toolkit`、`~/.local/share/agy-ui-toolkit` 顺序解析。
+   - `config.json` 存配置；`scroll-positions.json` 仅保存 `cascadeId`、`isAtBottom`、`stepIndex`、偏移量、像素高度及时间戳，**不采集、不存储任何聊天文本、标题或凭证**。
+   - 只连接本地回环地址（`127.0.0.1`、`localhost`、`[::1]`），诊断记录的页面 URL 均剔除查询参数与片段；切勿将本机 CDP 调试端口暴露给外部网络。
+5. **本地开发与测试**：在已将 Node.js ≥22 与 `pwsh` 加入 `PATH` 的环境中运行全量原生测试：
+
+```powershell
+node --test tests/*.test.mjs
+```
+
+</details>
+
+---
+
+详见 [AGY 2.36.0 CDP 架构与恢复细节](docs/cdp-architecture.md) · 插件定义见 [plugin.json](plugin.json) · 配套推荐：[agy-title](https://github.com/ONEGAYI/agy-title)（Antigravity 会话自动命名插件）
