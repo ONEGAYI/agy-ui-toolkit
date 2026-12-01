@@ -54,9 +54,22 @@ test('安装镜像预览列出 Copy/Remove 且不写盘，实际同步移除过�
   assert.deepEqual((await readdir(target)).sort(),
     ['README.md', 'assets', 'mcp_config.json', 'package.json', 'plugin.json', 'skills', 'src']);
   assert.deepEqual(await readdir(path.join(target, 'skills')), ['agy-ui-toolkit']);
-  for (const file of ['README.md', 'plugin.json', 'assets/logo.svg', 'skills/agy-ui-toolkit/SKILL.md', 'src/index.mjs']) {
+  for (const file of ['plugin.json', 'assets/logo.svg', 'skills/agy-ui-toolkit/SKILL.md', 'src/index.mjs']) {
     assert.equal(await readFile(path.join(target, file), 'utf8'), await readFile(path.join(projectRoot, file), 'utf8'));
   }
+  const sourceReadme = await readFile(path.join(projectRoot, 'README.md'), 'utf8');
+  const installedReadme = await readFile(path.join(target, 'README.md'), 'utf8');
+  assert.match(sourceReadme, /\]\(docs\/images\/hero-banner\.png\)/);
+  assert.doesNotMatch(installedReadme, /\]\((?:\.\/)?docs\//);
+  assert.match(
+    installedReadme,
+    /!\[AGY UI Toolkit 首屏横幅\]\(https:\/\/raw\.githubusercontent\.com\/ONEGAYI\/agy-ui-toolkit\/master\/docs\/images\/hero-banner\.png\)/,
+  );
+  assert.match(
+    installedReadme,
+    /\[CDP 架构与契约文档\]\(https:\/\/github\.com\/ONEGAYI\/agy-ui-toolkit\/blob\/master\/docs\/cdp-architecture\.md\)/,
+  );
+  assert.match(installedReadme, /\[plugin\.json\]\(plugin\.json\)/);
 });
 
 test('相对 TargetDir 使用 Set-Location 后的目录，而不是 PowerShell 进程初始目录', async (t) => {
@@ -106,7 +119,12 @@ test('安装替换硬链接目标但不改写旁路文件', async (t) => {
   await link(outside, destination);
 
   await install(target);
-  assert.equal(await readFile(destination, 'utf8'), await readFile(path.join(source, 'README.md'), 'utf8'));
+  const installed = await readFile(destination, 'utf8');
+  assert.match(
+    installed,
+    /https:\/\/raw\.githubusercontent\.com\/ONEGAYI\/agy-ui-toolkit\/master\/docs\/images\/hero-banner\.png/,
+  );
+  assert.doesNotMatch(installed, /\]\((?:\.\/)?docs\//);
   assert.equal(await readFile(outside, 'utf8'), 'original');
   assert.ok(!(await readdir(target)).some((entry) => entry.includes('.tmp.')));
 });
@@ -130,4 +148,30 @@ test('安装拒绝目标内部、根和祖先的目录联接或符号链接，�
   assert.deepEqual(await readdir(target), ['unused']);
   assert.deepEqual(await readdir(outside), ['marker.txt']);
   assert.equal(await readFile(path.join(outside, 'marker.txt'), 'utf8'), 'original');
+});
+
+test('安装改写 README 支持相对前缀、标题属性与锚点编码，且不改写行内代码与源码 README', async (t) => {
+  const { dir, source, install } = await installFixture(t);
+  const target = path.join(dir, 'mirror');
+  const sample = [
+    '![dot](./docs/images/demo.gif "demo title")',
+    '[文档](docs/中文说明.md#核心章节)',
+    '[清单](plugin.json)',
+    '保留行内代码 `docs/images/hero-banner.png` 原样。',
+  ].join('\n');
+  await writeFile(path.join(source, 'README.md'), sample, 'utf8');
+
+  await install(target);
+  const installed = await readFile(path.join(target, 'README.md'), 'utf8');
+  assert.equal(await readFile(path.join(source, 'README.md'), 'utf8'), sample);
+  assert.match(
+    installed,
+    /!\[dot\]\(https:\/\/raw\.githubusercontent\.com\/ONEGAYI\/agy-ui-toolkit\/master\/docs\/images\/demo\.gif "demo title"\)/,
+  );
+  assert.match(
+    installed,
+    /\[文档\]\(https:\/\/github\.com\/ONEGAYI\/agy-ui-toolkit\/blob\/master\/docs\/%E4%B8%AD%E6%96%87%E8%AF%B4%E6%98%8E\.md#%E6%A0%B8%E5%BF%83%E7%AB%A0%E8%8A%82\)/,
+  );
+  assert.match(installed, /\[清单\]\(plugin\.json\)/);
+  assert.match(installed, /`docs\/images\/hero-banner\.png`/);
 });

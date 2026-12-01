@@ -20,6 +20,33 @@ $pathComparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else
 $pathComparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
 $rootFiles = @('plugin.json', 'mcp_config.json', 'package.json', 'README.md')
 $directories = @('assets', 'skills', 'src')
+$githubRepo = 'ONEGAYI/agy-ui-toolkit'
+$githubBranch = 'master'
+$docsLinkPattern = [regex]'(!?\[[^\]]*\]\()((?:\./)?docs/[^)\s]+)(\s*(?:"[^"]*"|''[^'']*'')?\s*\))'
+
+function Convert-ReadmeForInstall([string]$Content) {
+    return $docsLinkPattern.Replace($Content, [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        $prefix = $match.Groups[1].Value
+        $target = $match.Groups[2].Value
+        $suffix = $match.Groups[3].Value
+        $hashIndex = $target.IndexOf('#')
+        $relPath = if ($hashIndex -ge 0) { $target.Substring(0, $hashIndex) } else { $target }
+        $fragment = if ($hashIndex -ge 0) { $target.Substring($hashIndex + 1) } else { $null }
+        if ($relPath.StartsWith('./')) { $relPath = $relPath.Substring(2) }
+        $encodedPath = ($relPath -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
+        $base = if ($prefix.StartsWith('![')) {
+            "https://raw.githubusercontent.com/$githubRepo/$githubBranch"
+        } else {
+            "https://github.com/$githubRepo/blob/$githubBranch"
+        }
+        $remoteUrl = "$base/$encodedPath"
+        if ($null -ne $fragment) {
+            $remoteUrl = "$remoteUrl#$([Uri]::EscapeDataString($fragment))"
+        }
+        return "$prefix$remoteUrl$suffix"
+    })
+}
 
 function Test-BelowRoot([string]$Path, [string]$Root) {
     return $Path.StartsWith($Root + [IO.Path]::DirectorySeparatorChar, $pathComparison)
@@ -122,7 +149,7 @@ $copies = @(
              $parent = [IO.Path]::GetDirectoryName($parent)) {
             [void]$wantedDirectories.Add($parent)
         }
-        @{ Source = $file.FullName; Destination = $destination }
+        @{ Source = $file.FullName; Destination = $destination; Relative = $relative }
     }
 )
 
@@ -155,7 +182,13 @@ foreach ($copy in $copies) {
     # Replace the directory entry without writing through a destination hard link.
     $temp = "$($copy.Destination).tmp.$([guid]::NewGuid().ToString('N'))"
     try {
-        [IO.File]::Copy($copy.Source, $temp)
+        if ($copy.Relative -eq 'README.md') {
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            $content = [IO.File]::ReadAllText($copy.Source, $utf8NoBom)
+            [IO.File]::WriteAllText($temp, (Convert-ReadmeForInstall $content), $utf8NoBom)
+        } else {
+            [IO.File]::Copy($copy.Source, $temp)
+        }
         [IO.File]::Move($temp, $copy.Destination, $true)
     } finally {
         [IO.File]::Delete($temp)
