@@ -59,7 +59,11 @@ test('安装镜像预览列出 Copy/Remove 且不写盘，实际同步移除过�
   }
   const sourceReadme = await readFile(path.join(projectRoot, 'README.md'), 'utf8');
   const installedReadme = await readFile(path.join(target, 'README.md'), 'utf8');
-  assert.match(sourceReadme, /\]\(docs\/images\/hero-banner\.png\)/);
+  assert.doesNotMatch(sourceReadme, /!\[[^\]]*\]\((?:\.\/)?docs\/images\//);
+  assert.match(
+    sourceReadme,
+    /!\[AGY UI Toolkit 首屏横幅\]\(https:\/\/raw\.githubusercontent\.com\/ONEGAYI\/agy-ui-toolkit\/master\/docs\/images\/hero-banner\.png\)/,
+  );
   assert.doesNotMatch(installedReadme, /\]\((?:\.\/)?docs\//);
   assert.match(
     installedReadme,
