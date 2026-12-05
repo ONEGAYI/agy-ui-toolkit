@@ -1,6 +1,6 @@
 # AGY UI Toolkit
 
-![AGY UI Toolkit 首屏横幅](docs/images/hero-banner.png)
+![AGY UI Toolkit 首屏横幅](https://raw.githubusercontent.com/ONEGAYI/agy-ui-toolkit/master/docs/images/hero-banner.png)
 
 **AGY UI Toolkit** 是面向 **Google Antigravity**（AGY）桌面端的 UI 增强插件集合。它通过本机 Chrome DevTools Protocol（CDP）挂载到 Antigravity 窗口，并以 MCP 服务随宿主常驻。每个模块补齐一处原生界面的缺口，可以单独开关和调参。
 
@@ -39,18 +39,18 @@
 
 #### 1. 实机录制：原生滚底对照 vs. `scroll-keeper` 自动翻页原位回归
 
-![隔离宿主实机切换对比动图](docs/images/scroll-restore-demo.gif)
+![隔离宿主实机切换对比动图](https://raw.githubusercontent.com/ONEGAYI/agy-ui-toolkit/master/docs/images/scroll-restore-demo.gif)
 
 1. **前段**（无插件对照）：在 200 步长会话中向上翻阅到第 167 步，点击切换到第二个会话，再点回第一个会话——原生视口重建后瞬间滚至末尾第 195 步（`distFromBottom = 0px`），进度消失。
 2. **后段**（开启 `scroll-keeper`）：继续上翻加载出更早历史至 `step #129`（超出初始末尾切片），切到贴底的第二个会话查看（其自身保持 `distFromBottom = 0px` 正常跟底），再点回第一个会话——模块发现目标锚点未挂载后自动触顶翻页、抑制原生跟底，稳定回到 **第 129 步**（顶部偏移误差 0.17px）。
 
 #### 2. 前后截图对比：从 `step #195` 拉回原阅读点 `step #129`
 
-![原生重置与 scroll-keeper 原位恢复前后对比](docs/images/before-after.png)
+![原生重置与 scroll-keeper 原位恢复前后对比](https://raw.githubusercontent.com/ONEGAYI/agy-ui-toolkit/master/docs/images/before-after.png)
 
 #### 3. 分屏独立恢复实测与 MCP 工具返回
 
-![双分屏隔离实测与 MCP 探针观测数据](docs/images/split-and-probe.png)
+![双分屏隔离实测与 MCP 探针观测数据](https://raw.githubusercontent.com/ONEGAYI/agy-ui-toolkit/master/docs/images/split-and-probe.png)
 
 | 实测场景 | 离开或分屏前实测 | 切回 / 分屏重排后实测 | 观测结果 |
 | --- | --- | --- | --- |
