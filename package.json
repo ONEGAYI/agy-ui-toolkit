@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Extensible Antigravity Desktop UI toolkit via CDP (includes scroll-keeper)",
+  "description": "Extensible Antigravity Desktop UI toolkit via CDP (includes scroll-keeper and subagent-model-badge)",
   "engines": { "node": ">=22.0.0" },
   "scripts": {
     "test": "node --test tests/*.test.mjs",

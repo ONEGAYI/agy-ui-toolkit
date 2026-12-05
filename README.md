@@ -16,6 +16,7 @@
 | 模块 | 状态 | 解决的问题 |
 | --- | --- | --- |
 | [`scroll-keeper`](#scroll-keeper会话滚动位置记忆) | 已上线 | 切换会话再切回时，回到上次的阅读位置，而不是被拉回最底部 |
+| [`subagent-model-badge`](#subagent-model-badge子代理真实模型徽章) | 已上线 | 在子代理侧栏与完整视图输入框底部挂载真实模型胶囊，窄窗口自动切换元素/图例缩写，悬停查看完整 ID 与切换轨迹 |
 
 更多模块会陆续加入，加入后在这张表和下方的模块章节中同步说明。
 
@@ -57,6 +58,16 @@
 | 跨翻页历史恢复 | `step #129`（`+142px`），高度 `12428px` | 自动扩展 `165..199 → 93..199`，`scrollTop = 4041.3px`、`step #129`（`+142.17px`） | **0.17px** 误差 |
 | 双分屏左栏（窄屏重排） | `step #129`（`+142px`），宽度 `1015px` | 宽度缩至 `508px`、`scrollHeight` 增至 `13268px`，仍停 `step #129`（`+144.33px`） | **2.33px** 误差 |
 | 贴底会话对照组 | `distFromBottom = 0px` | `distFromBottom = 0px`，保持原生跟随 | **零干预** |
+
+## subagent-model-badge：子代理真实模型徽章
+
+在侧栏查看子代理或 Swarm Worker 对话时，Antigravity 原生隐藏了模型选择器，只能看到角色名称（如 `cli-dev`），无法确认该子代理实际运行在哪个模型及思考档位，也看不出中途是否发生过模型切换。
+
+`subagent-model-badge` 通过子代理面板自带的 `data-cascade-id`，在本地只读增量扫描对应 `transcript.jsonl` 中的 `PLANNER_RESPONSE.model` 字段（不采集对话正文），并将真实模型徽章挂载到子代理底部输入框工具栏左侧（紧邻角色标识，与主窗口模型按钮位置对齐）：
+
+- **精简展示与多档窄窗口自适应**：常规宽度显示键帽与精简名（如 `10Ne Neon High`、`OP Opus 5.5 High`）；窗口变窄时通过 `ResizeObserver` 自动压缩为图例缩写（如 `10Ne H`、`1H* H`、`6C M`、`OP H`、`SN M`、`#0 ORCH`），极窄时仅保留单键帽，不挤压右侧发送/停止按钮。
+- **悬停查看完整 ID 与切换轨迹**：鼠标悬停或键盘聚焦即刻弹出自绘主题提示层（不与原生 `title` 重叠），展示完整原始模型 ID（如 `gemini-4-neon-xhigh`、`gemini-4-hydrogen-tiered-high`）、最新步号以及中途切模型轨迹。
+- **按需监听、零目录锁**：仅对当前打开可见的子代理按需增量读取，关闭侧栏或窗口断连即停表；短连接只读打开不持有 Windows 目录句柄，且不干扰主会话原生模型选择器。
 
 ## 本地安装与启用
 
@@ -132,6 +143,14 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1
 | `autoPaginateHistory` | `true` | 目标锚点比已渲染列表更早时是否自动触顶触发 AGY 历史翻页 |
 | `maxPaginateSteps` | `8` | 单次恢复允许触发历史翻页的最大步数 |
 | `paginateTimeoutMs` | `6000` | 单次历史翻页阶段的总超时上限（毫秒） |
+
+### 默认参数一览（`modules.subagent-model-badge`）
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 是否在子代理底部工具栏挂载真实模型徽章 |
+| `pollIntervalMs` | `1500` | 仅当存在可见子代理时增量检查日志变化的轮询间隔（毫秒，最小 `20`） |
+| `showFullView` | `true` | 是否在子代理「完整视图」底部工具栏也挂载徽章（主会话存在原生选择器时绝不挂载） |
 
 ## 独立 CLI 用法
 

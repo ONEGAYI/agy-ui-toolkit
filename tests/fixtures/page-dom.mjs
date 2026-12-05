@@ -3,15 +3,32 @@ import vm from 'node:vm';
 const panelSelector = '[data-testid="conversation-view"][data-cascade-id]';
 const viewportSelector = '[data-testid="autoscroll-viewport"]';
 const exactViewport = '[data-autoscroll-overlay-host] > ' + viewportSelector;
+const subagentConvSelector = '[data-testid="subagent-tab-conversation"][data-cascade-id]';
+const hasClass = (node, name) => typeof node.className === 'string' && node.className.split(/\s+/).includes(name);
+
 const selectors = {
   '#root': (node) => node.kind === 'root',
   '#root .agy-shell': (node) => node.kind === 'shell',
   '[data-main-content-body]': (node) => node.kind === 'body',
   '[data-testid="conversation-view"]': (node) => node.kind === 'panel',
-  [panelSelector]: (node) => node.kind === 'panel' && node.attrs['data-cascade-id'],
+  [panelSelector]: (node) => node.kind === 'panel' && Boolean(node.attrs['data-cascade-id']),
   [viewportSelector]: (node) => ['viewport', 'decoy'].includes(node.kind),
   [exactViewport]: (node) => node.kind === 'viewport' && node.parentNode?.kind === 'overlay',
   '[data-step-index]': (node) => node.kind === 'step',
+  [subagentConvSelector]: (node) => node.attrs['data-testid'] === 'subagent-tab-conversation' && Boolean(node.attrs['data-cascade-id']),
+  '[data-testid="subagent-tab-content"]': (node) => node.attrs['data-testid'] === 'subagent-tab-content',
+  '[data-media-drop-scope="subpane"]': (node) => node.attrs['data-media-drop-scope'] === 'subpane',
+  '[data-testid="subagent-tab-composer"]': (node) => node.attrs['data-testid'] === 'subagent-tab-composer',
+  '[data-testid="agent-input-box"]': (node) => node.attrs['data-testid'] === 'agent-input-box',
+  '.agy-composer-footer': (node) => hasClass(node, 'agy-composer-footer'),
+  '[data-testid="agent-input-box"] .agy-composer-footer': (node) => hasClass(node, 'agy-composer-footer')
+    && Boolean(node.closest('[data-testid="agent-input-box"]')),
+  '[data-testid="model-selector-trigger"]': (node) => node.attrs['data-testid'] === 'model-selector-trigger',
+  '[title="Subagent"]': (node) => node.attrs.title === 'Subagent',
+  '[title]': (node) => Object.hasOwn(node.attrs, 'title'),
+  '[data-agy-ui-toolkit="subagent-model-badge"]': (node) => node.attrs['data-agy-ui-toolkit'] === 'subagent-model-badge',
+  '[data-agy-ui-toolkit-style="subagent-model-badge"]': (node) => node.attrs['data-agy-ui-toolkit-style'] === 'subagent-model-badge',
+  '[data-agy-ui-toolkit-tooltip="subagent-model-badge"]': (node) => node.attrs['data-agy-ui-toolkit-tooltip'] === 'subagent-model-badge',
 };
 
 class Clock {
@@ -57,21 +74,86 @@ class Events {
 class Element extends Events {
   parentNode = null;
   children = [];
+  className = '';
+  style = {};
+  #text = '';
 
-  constructor(kind, attrs = {}) {
+  constructor(kind, attrs = {}, { tagName = 'DIV', className = '', onMutate = null } = {}) {
     super();
     this.kind = kind;
-    this.attrs = attrs;
+    this.tagName = tagName.toUpperCase();
+    this.className = className;
+    this.attrs = { ...attrs };
+    this._onMutate = onMutate;
+    this.style.setProperty = (k, v) => { this.style[k] = v; };
   }
 
-  append(node) { this.children.push(node); node.parentNode = this; }
-  remove(node) {
-    this.children.splice(this.children.indexOf(node), 1);
-    node.parentNode = null;
+  append(...nodes) {
+    for (const node of nodes) this.appendChild(node);
   }
+
+  appendChild(node) {
+    if (node.parentNode) node.parentNode.remove(node);
+    this.children.push(node);
+    node.parentNode = this;
+    this._onMutate?.(this);
+    return node;
+  }
+
+  remove(node) {
+    if (node === undefined) {
+      this.parentNode?.remove(this);
+      return;
+    }
+    const index = this.children.indexOf(node);
+    if (index === -1) return;
+    this.children.splice(index, 1);
+    node.parentNode = null;
+    this._onMutate?.(this);
+  }
+
+  replaceChildren(...nodes) {
+    for (const child of [...this.children]) this.remove(child);
+    this.#text = '';
+    for (const node of nodes) {
+      if (typeof node === 'string') this.#text += node;
+      else if (node) this.appendChild(node);
+    }
+  }
+
+  get textContent() {
+    if (this.children.length === 0) return this.#text;
+    return this.#text + this.children.map((child) => child.textContent).join('');
+  }
+
+  set textContent(value) {
+    for (const child of [...this.children]) this.remove(child);
+    this.#text = value == null ? '' : String(value);
+  }
+
+  get firstElementChild() { return this.children[0] ?? null; }
+  get lastElementChild() { return this.children.at(-1) ?? null; }
+  get nextElementSibling() {
+    if (!this.parentNode) return null;
+    const index = this.parentNode.children.indexOf(this);
+    return index >= 0 ? (this.parentNode.children[index + 1] ?? null) : null;
+  }
+
   get isConnected() { return this.kind === 'document' || Boolean(this.parentNode?.isConnected); }
   contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
-  getAttribute(name) { return this.attrs[name] ?? null; }
+  getAttribute(name) { return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null; }
+  setAttribute(name, value) {
+    this.attrs[name] = String(value);
+    if (name === 'class') this.className = String(value);
+    if (name === 'data-cascade-id') this._onMutate?.(this);
+  }
+  removeAttribute(name) { delete this.attrs[name]; }
+  hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
+
+  getBoundingClientRect() {
+    return this._rect ?? { top: 0, left: 0, right: this.clientWidth ?? 0, bottom: this.clientHeight ?? 24,
+      width: this.clientWidth ?? 0, height: this.clientHeight ?? 24 };
+  }
 
   closest(selector) {
     const matches = selectors[selector];
@@ -94,19 +176,35 @@ class Element extends Events {
 export function createPage({ host = true } = {}) {
   const clock = new Clock();
   const observers = new Set();
-  const document = new Element('document');
+  let autoMutation = false;
+
+  const makeEl = (kind, attrs = {}, opts = {}) => new Element(kind, attrs, {
+    ...opts,
+    onMutate: (target) => {
+      if (!autoMutation) return;
+      queueMutation(target);
+    },
+  });
+
+  const document = makeEl('document');
   document.visibilityState = 'visible';
-  const root = new Element('root');
-  const shell = new Element('shell');
-  const body = new Element('body');
+  const head = makeEl('head', {}, { tagName: 'HEAD' });
+  const root = makeEl('root');
+  const shell = makeEl('shell');
+  const body = makeEl('body');
+  document.head = head;
   document.documentElement = root;
-  document.body = new Element('document-body');
-  document.append(document.body);
+  document.body = makeEl('document-body', {}, { tagName: 'BODY' });
+  document.append(head, document.body);
   document.body.append(root);
   if (host) root.append(shell);
   shell.append(body);
+  document.createElement = (tag) => makeEl(tag.toLowerCase(), {}, { tagName: tag });
+
   const window = new Events();
   window.top = window;
+  window.innerWidth = 1280;
+  window.innerHeight = 800;
   window.location = { protocol: 'http:', hostname: 'localhost', pathname: '/c/a', search: '' };
   window.navigation = new Events();
   const messages = [];
@@ -114,6 +212,8 @@ export function createPage({ host = true } = {}) {
 
   class Observer {
     targets = new Map();
+    records = [];
+    flushing = false;
 
     constructor(callback) { this.callback = callback; }
     observe(target, options) {
@@ -121,10 +221,37 @@ export function createPage({ host = true } = {}) {
       observers.add(this);
     }
     unobserve(target) { this.targets.delete(target); }
-    disconnect() { this.targets.clear(); observers.delete(this); }
+    takeRecords() {
+      const drained = this.records;
+      this.records = [];
+      return drained;
+    }
+    disconnect() {
+      this.targets.clear();
+      this.records = [];
+      observers.delete(this);
+    }
   }
   class MutationObserver extends Observer {}
   class ResizeObserver extends Observer {}
+
+  function queueMutation(target) {
+    for (const observer of [...observers]) {
+      if (!(observer instanceof MutationObserver)) continue;
+      if ([...observer.targets].some(([element, options]) =>
+        element === target || (options?.subtree && element.contains(target)))) {
+        observer.records.push({ target });
+        if (!observer.flushing) {
+          observer.flushing = true;
+          queueMicrotask(() => {
+            observer.flushing = false;
+            const batch = observer.takeRecords();
+            if (batch.length) observer.callback(batch);
+          });
+        }
+      }
+    }
+  }
 
   const context = vm.createContext({
     window, document, MutationObserver, ResizeObserver, URLSearchParams,
@@ -145,13 +272,53 @@ export function createPage({ host = true } = {}) {
     }
   }
 
+  function buildFooter({ role = 'cli-dev', roleTitle = 'Subagent', footerWidth = 460, withRolePill = true,
+    withRobotIcon = true, withEmptySlot = true, hasModelSelector = false } = {}) {
+    const inputBox = makeEl('input-box', { 'data-testid': 'agent-input-box' });
+    const footer = makeEl('footer', {}, { className: 'agy-composer-footer flex w-full items-center justify-between gap-1 p-0.5' });
+    footer.clientWidth = footerWidth;
+    footer._rect = { top: 720, left: 500, right: 500 + footerWidth, bottom: 748, width: footerWidth, height: 28 };
+    const leftGroup = makeEl('div', {}, { className: 'flex min-w-0 flex-1 items-center gap-0' });
+    const addBtn = makeEl('button', { 'aria-label': '添加到上下文' }, { tagName: 'BUTTON' });
+    const innerGroup = makeEl('div', {}, { className: 'flex items-center gap-0 min-w-0' });
+    const rolePill = withRolePill ? makeEl('div', { title: roleTitle }, { className: 'py-1 px-2 flex items-center gap-1 rounded-md' }) : null;
+    if (rolePill) {
+      if (withRobotIcon) {
+        const icon = makeEl('span', { 'aria-hidden': 'true' }, { tagName: 'SPAN', className: 'google-symbols' });
+        icon.textContent = 'robot_2';
+        rolePill.append(icon);
+      }
+      const nameSpan = makeEl('span', {}, { tagName: 'SPAN', className: 'text-sm select-none' });
+      nameSpan.textContent = role;
+      rolePill.append(nameSpan);
+    }
+    const slot = withEmptySlot ? makeEl('div', {}, { className: 'flex items-center gap-1 min-w-0' }) : null;
+    if (slot && hasModelSelector) {
+      const trigger = makeEl('button', { 'data-testid': 'model-selector-trigger' }, { tagName: 'BUTTON' });
+      trigger.textContent = 'Gemini 4 Neon';
+      slot.append(trigger);
+    }
+    if (rolePill) innerGroup.append(rolePill);
+    if (slot) innerGroup.append(slot);
+    leftGroup.append(addBtn, innerGroup);
+    const rightGroup = makeEl('div', {}, { className: 'flex items-center gap-1' });
+    footer.append(leftGroup, rightGroup);
+    inputBox.append(footer);
+    const setFooterWidth = (width) => {
+      footer.clientWidth = width;
+      footer._rect = { ...footer._rect, right: footer._rect.left + width, width };
+      notify('resize', footer);
+    };
+    return { inputBox, footer, leftGroup, innerGroup, rolePill, slot, setFooterWidth };
+  }
+
   function addPanel(id, { scrollHeight = 2100, clientHeight = 350, scrollTop = scrollHeight - clientHeight,
     decoy = false, wrap = true, steps = [[42, 420], [43, 520]] } = {}) {
-    const panel = new Element('panel', { 'data-cascade-id': id });
-    const viewport = new Element('viewport');
-    const content = new Element('content');
-    const overlay = new Element('overlay');
-    if (decoy) panel.append(new Element('decoy'));
+    const panel = makeEl('panel', { 'data-cascade-id': id });
+    const viewport = makeEl('viewport');
+    const content = makeEl('content');
+    const overlay = makeEl('overlay');
+    if (decoy) panel.append(makeEl('decoy'));
     if (wrap) {
       panel.append(overlay);
       overlay.append(viewport);
@@ -172,7 +339,7 @@ export function createPage({ host = true } = {}) {
     viewport.setSteps = (newSteps) => {
       for (const child of [...content.children]) content.remove(child);
       for (const [index, offset, height = 100] of newSteps) {
-        const step = new Element('step', { 'data-step-index': String(index) });
+        const step = makeEl('step', { 'data-step-index': String(index) });
         step.getBoundingClientRect = () => {
           const top = viewport.top + offset - viewport.scrollTop;
           return { top, bottom: top + height };
@@ -188,10 +355,42 @@ export function createPage({ host = true } = {}) {
     return { panel, viewport, decoy: panel.children.find((node) => node.kind === 'decoy') };
   }
 
+  function addSubagentTab(cascadeId, { role = 'cli-dev', roleTitle = 'Subagent', footerWidth = 460,
+    withRolePill = true, withRobotIcon = true, withEmptySlot = true } = {}) {
+    const tabContent = makeEl('div', { 'data-testid': 'subagent-tab-content' });
+    const subpane = makeEl('div', { 'data-media-drop-scope': 'subpane' });
+    const conversation = makeEl('div', { 'data-testid': 'subagent-tab-conversation', 'data-cascade-id': cascadeId });
+    const composer = makeEl('div', { 'data-testid': 'subagent-tab-composer', 'data-side-panel-composer': '' });
+    const footerParts = buildFooter({ role, roleTitle, footerWidth, withRolePill, withRobotIcon, withEmptySlot, hasModelSelector: false });
+    composer.append(footerParts.inputBox);
+    subpane.append(conversation, composer);
+    tabContent.append(subpane);
+    body.append(tabContent);
+    notify('mutation', body);
+    return {
+      tabContent, subpane, conversation, composer, ...footerParts,
+      remove() { body.remove(tabContent); notify('mutation', body); },
+    };
+  }
+
+  function addFullViewConversation(cascadeId, { role = 'cli-dev', roleTitle = 'Subagent', footerWidth = 520,
+    isSubagent = true, withRobotIcon = isSubagent, hasModelSelector = !isSubagent } = {}) {
+    const panel = makeEl('panel', { 'data-testid': 'conversation-view', 'data-cascade-id': cascadeId });
+    const footerParts = buildFooter({ role, roleTitle, footerWidth, withRolePill: isSubagent, withRobotIcon, hasModelSelector });
+    panel.append(footerParts.inputBox);
+    body.append(panel);
+    notify('mutation', body);
+    return {
+      panel, ...footerParts,
+      remove() { body.remove(panel); notify('mutation', body); },
+    };
+  }
+
   return {
-    window, document, clock, messages, observers, addPanel,
+    window, document, clock, messages, observers, addPanel, addSubagentTab, addFullViewConversation,
+    setAutoMutation(enabled) { autoMutation = enabled; },
     addSidebar() {
-      const sidebar = new Element('sidebar');
+      const sidebar = makeEl('sidebar');
       shell.append(sidebar);
       notify('mutation', shell);
       return sidebar;
@@ -200,6 +399,8 @@ export function createPage({ host = true } = {}) {
     removeHost() { root.remove(shell); notify('mutation', root); },
     removePanel(panel) { body.remove(panel); notify('mutation', body); },
     evaluate(source) { return vm.runInContext(source, context, { timeout: 500 }); },
-    command(command, payload) { return window.__agyUiToolkit.dispatch({ module: 'scroll-keeper', command, payload }); },
+    command(command, payload, module = 'scroll-keeper') {
+      return window.__agyUiToolkit.dispatch({ module, command, payload });
+    },
   };
 }

@@ -1,4 +1,9 @@
-import { SCROLL_KEEPER_ID, scrollKeeperConfigProperties } from '../config.mjs';
+import {
+  SCROLL_KEEPER_ID,
+  SUBAGENT_MODEL_BADGE_ID,
+  scrollKeeperConfigProperties,
+  subagentModelBadgeConfigProperties,
+} from '../config.mjs';
 import { isCascadeId } from '../modules/scroll-keeper/module.mjs';
 
 const objectSchema = (properties = {}) => ({ type: 'object', properties, additionalProperties: false });
@@ -7,7 +12,11 @@ const configureSchema = objectSchema({
   cdpPortOverride: { anyOf: [{ type: 'integer', minimum: 1, maximum: 65535 }, { type: 'null' }] },
   activePortFileOverride: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
   modules: {
-    type: 'object', properties: { [SCROLL_KEEPER_ID]: objectSchema(scrollKeeperConfigProperties) },
+    type: 'object',
+    properties: {
+      [SCROLL_KEEPER_ID]: objectSchema(scrollKeeperConfigProperties),
+      [SUBAGENT_MODEL_BADGE_ID]: objectSchema(subagentModelBadgeConfigProperties),
+    },
     additionalProperties: { type: 'object' },
   },
 });
@@ -37,6 +46,7 @@ export function toolkitTools({ configManager, stateStore, registry, supervisor }
         if (max !== before.modules[SCROLL_KEEPER_ID].maxSavedConversations) await stateStore.setLimit(max);
         const changedEndpoint = before.cdpPortOverride !== config.cdpPortOverride
           || before.activePortFileOverride !== config.activePortFileOverride;
+        if (changedEndpoint) registry.notifyConfig?.(config);
         const sync = changedEndpoint ? (await supervisor.reattach()).sync : await supervisor.broadcastConfig(config);
         return { config, sync };
       },

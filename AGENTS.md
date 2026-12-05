@@ -5,7 +5,7 @@
 本项目通过本机 CDP 扩展 Antigravity 桌面端 UI。首个模块 `scroll-keeper` 保存和恢复会话浏览进度，不采集消息正文。
 
 - `src/cdp/`：发现本地端口、连接并按窗口管理 CDP 会话。
-- `src/modules/`：注册 UI 模块，生成页面脚本，路由桥接消息；`scroll-keeper/` 负责纯滚动逻辑、页面状态机和记录校验。
+- `src/modules/`：注册 UI 模块，生成页面脚本，路由桥接消息；`scroll-keeper/` 负责纯滚动逻辑、页面状态机和记录校验；`subagent-model-badge/` 负责模型缩写解析、日志增量读取和子代理徽章挂载。
 - `src/mcp/`：处理 stdio 协议与工具请求。`src/config.mjs` 和 `src/state-store.mjs` 分别负责配置、状态落盘；`src/index.mjs` 和 `src/cli.mjs` 是入口。
 - `tests/`：使用 Node 原生测试运行器；仿真 DOM、本地 CDP 服务和测试目录辅助函数在 `tests/fixtures/`。
 - `plugin.json`、`mcp_config.json`、`assets/`、`skills/`：插件交付内容。`scripts/` 提供本地安装入口；`docs/` 沉淀实机契约和架构。
