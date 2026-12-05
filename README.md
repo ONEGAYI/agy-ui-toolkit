@@ -69,6 +69,30 @@
 - **悬停查看完整 ID 与切换轨迹**：鼠标悬停或键盘聚焦即刻弹出自绘主题提示层（不与原生 `title` 重叠），展示完整原始模型 ID（如 `gemini-4-neon-xhigh`、`gemini-4-hydrogen-tiered-high`）、最新步号以及中途切模型轨迹。
 - **按需监听、零目录锁**：仅对当前打开可见的子代理按需增量读取，关闭侧栏或窗口断连即停表；短连接只读打开不持有 Windows 目录句柄，且不干扰主会话原生模型选择器。
 
+### 隔离宿主与 CDP 探针实机展示
+
+以下画面与数据均采集自 **独立隔离的 Antigravity 2.36.0 桌面端宿主**（独立 `userDataDir`、自定义 `--mock_fixture` 3 个并发子代理与独立 `AGY_ANTIGRAVITY_DIR` 合成日志），由真实 `agy-ui-toolkit` 运行时经本机 CDP 挂载并实时测得。
+
+#### 1. 前后截图对比：原生隐藏模型 vs. 位置 A 真实模型胶囊与悬停提示
+
+![子代理侧栏原生隐藏与 subagent-model-badge 挂载前后对比](https://raw.githubusercontent.com/ONEGAYI/agy-ui-toolkit/master/docs/images/subagent-before-after.png)
+
+1. **左图（原生无插件对照）**：主会话底部正常显示 `gemini-3.1-pro`，但右侧子代理侧栏（`cli-dev`）底部工具栏仅剩 `+` 与操作按钮，原生隐藏了模型选择器，无法确认该子代理实际运行模型、思考档位与切模情况。
+2. **右图（开启 `subagent-model-badge`）**：运行时按侧栏 `data-cascade-id` 增量解析 `transcript.jsonl`，在位置 A 挂载只读胶囊 **`10Ne Neon XHigh •`**；真实鼠标悬停触发自绘 Tooltip，直接展示完整原始 ID `gemini-4-neon-xhigh`、切换轨迹 `gemini-4-hydrogen-tiered-high → gemini-4-neon-xhigh` 与最新推理步 `Step #9`。
+
+#### 2. 多模型识别、四档窄屏自适应实拍与 MCP 探针返回
+
+![多模型与四档窄屏实拍条带及 toolkit_status MCP 返回](https://raw.githubusercontent.com/ONEGAYI/agy-ui-toolkit/master/docs/images/subagent-responsive-and-probe.png)
+
+| 实测档位 / 场景 | 工具栏实测宽度 | 实测渲染文本 | 观测结果 |
+| --- | --- | --- | --- |
+| 常规宽度（`≥420px`，`cli-dev`） | `542px` | `10Ne Neon XHigh •` | 完整键帽 + 精简名 + 切换圆点 |
+| 常规宽度（`≥420px`，Claude） | `542px` | `OP Opus 5.5 High` | 识别 Opus / Sonnet / Haiku 图例 |
+| 紧凑宽度（`320–419px`，tiered） | `342px` | `1H Hydrogen* H` | 思考档位压缩为首字母，虚线键帽标出 tiered |
+| 窄窗口（`250–319px`） | `310px` | `1H* H` / `10Ne XH •` | 切换元素/图例缩写并保留 `*` 区分度 |
+| 极窄窗口（`<250px`） | `220px` | `10Ne` | 单键帽显示，不挤占右侧发送/停止按钮 |
+| 主会话对照（含原生选择器） | `550px` | 原生 `gemini-3.1-pro` | **`mountedBadgeCount = 0`**，零误挂 |
+
 ## 本地安装与启用
 
 ### 1. 环境与端口预检
@@ -101,11 +125,12 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1
 - 「**查看 AGY UI Toolkit 的连接状态和已保存的会话数量**」
 - 「**列出最近保存的会话滚动位置**」
 - 「**关闭历史自动翻页，保留会话滚动恢复**」
+- 「**查看或调整子代理真实模型徽章配置**」
 
-在 `toolkit_status` 的 `cdp.connectedTargets` 确认主窗口已挂载后，任意打开一个长会话向上滚动一段距离，切换到其他会话再切回即可看到效果。
+在 `toolkit_status` 的 `cdp.connectedTargets` 确认主窗口已挂载后，可分别验证两个模块：打开一个长会话向上滚动一段距离，切走再切回查看原位恢复；打开任意子代理侧栏查看底部工具栏真实模型胶囊，悬停核对完整原始 ID。
 
 > [!TIP]
-> 默认即开启 `scroll-keeper`，无需安装任何 npm 依赖。仅在不使用 MCP 时才需使用 `node src/cli.mjs run`；请勿同时启动两个实例管理同一个 AGY 窗口或同一份数据目录。
+> 默认同时开启 `scroll-keeper` 与 `subagent-model-badge`，无需安装任何 npm 依赖。仅在不使用 MCP 时才需使用 `node src/cli.mjs run`；请勿同时启动两个实例管理同一个 AGY 窗口或同一份数据目录。
 
 ## MCP 工具与在线调优
 
@@ -174,7 +199,7 @@ node src/cli.mjs run                            # 无 MCP 场景下独立挂载�
 3. **恢复位置偶发偏差**：若历史锚点尚未被 AGY 加载且达到翻页限制，模块会退回像素或比例估算；若 AGY 大版本更新调整了核心 DOM 选择器，请参阅 [CDP 架构与契约文档](docs/cdp-architecture.md) 核对页面节点约定。
 4. **数据与网络安全边界**：
    - 数据目录按 `AGY_UI_TOOLKIT_DATA_DIR`、`PLUGIN_DATA`、`%LOCALAPPDATA%\agy-ui-toolkit`、`~/.local/share/agy-ui-toolkit` 顺序解析。
-   - `config.json` 存配置；`scroll-positions.json` 仅保存 `cascadeId`、`isAtBottom`、`stepIndex`、偏移量、像素高度及时间戳，**不采集、不存储任何聊天文本、标题或凭证**。
+   - `config.json` 存配置；`scroll-positions.json` 仅保存 `cascadeId`、`isAtBottom`、`stepIndex`、偏移量、像素高度及时间戳；`subagent-model-badge` 仅按需只读增量提取 `transcript.jsonl` 中的 `PLANNER_RESPONSE.model` 与 `step_index`（短读即关、不持有目录锁），**不采集、不存储任何聊天文本、标题或凭证**。
    - 只连接本地回环地址（`127.0.0.1`、`localhost`、`[::1]`），诊断记录的页面 URL 均剔除查询参数与片段；切勿将本机 CDP 调试端口暴露给外部网络。
 5. **本地开发与测试**：在已将 Node.js ≥22 与 `pwsh` 加入 `PATH` 的环境中运行全量原生测试：
 
