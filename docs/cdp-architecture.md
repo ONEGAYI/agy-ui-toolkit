@@ -23,6 +23,17 @@ Chrome 行为依据：[Runtime 协议定义](https://raw.githubusercontent.com/C
 | 消息锚点 | `[data-step-index="<n>"]`，仅接受非负安全整数，记录节点顶部相对视口的偏移。 |
 | 观察根节点 | `[data-main-content-body]`，回退至 `#root`；80ms 合并 DOM 扫描。 |
 | 导航事件 | AGY 使用 `history.pushState` / `replaceState`。宿主监听 `Page.frameNavigated` / `Page.navigatedWithinDocument`，页内还监听 `navigation.currententrychange` / `popstate`。 |
+| 子代理侧栏对话 | `[data-testid="subagent-tab-conversation"][data-cascade-id]`，位于 `[data-testid="subagent-tab-content"]` 内，直接携带子代理真实 UUID。 |
+| 子代理侧栏输入框 | `[data-testid="subagent-tab-composer"][data-side-panel-composer]`，与侧栏对话容器同级；原生传 `hideModelSelector: true` 隐藏了模型选择器。 |
+| 输入框底部工具栏与位置 A 槽位 | `.agy-composer-footer` 左侧紧邻子代理角色标识 `[title="Subagent"]`（渲染 `robot_2` + 角色名）后的 `div.flex.items-center.gap-1.min-w-0` 即原生模型选择器槽位；主会话或完整视图中由 `[data-testid="model-selector-trigger"]` 占据，子代理侧栏及子代理完整视图中为空。 |
+
+## 子代理真实模型徽章（`subagent-model-badge`）
+
+Antigravity 的 `ConversationService` 与 `conversation_summaries.db` 均不返回子代理模型，但每个子代理在 `%USERPROFILE%\.gemini\antigravity\brain\<cascadeId>\.system_generated\logs\transcript.jsonl` 的每条 `PLANNER_RESPONSE` 中都会写入真实执行的 `model` 字段。
+
+1. 页面模块识别子代理侧栏（`subagent-tab-conversation` + `subagent-tab-composer`）及可选的子代理完整视图（`conversation-view` 中无 `model-selector-trigger` 且存在子代理角色标识，兼容原生 `[title="Subagent"]`、汉化标题及 `robot_2` 图标），通过 `__agyUiToolkitBridge` 上报当前可见的子代理 `cascadeId` 集合。
+2. Node 宿主校验 `cascadeId` 后对 `transcript.jsonl` 做增量字节偏移读取（以 `StringDecoder('utf8')` 防跨 64KB 块多字节劈裂，仅接受 `type === 'PLANNER_RESPONSE'` 的合法 `model` 与 `step_index`，不采集正文），仅在存在活跃订阅时按需短句柄轮询；窗口断开、重载清空上下文或同文档失宿主时立即清空订阅停表。
+3. 宿主以无原型字典防 `__proto__` 污染，经非置脏的 `sendCommand` 定向推送回对应窗口（仅确认送达后记账，瞬时失败自动在下轮轮询重试且不牵连其他模块）。页面在位置 A 槽位挂载只读胶囊徽章（排空 `MutationObserver.takeRecords()` 防自激扫描），通过 `ResizeObserver` 按工具栏宽度四档降级（窄屏用元素/图例缩写并保留 `tiered` 星标），仅由自绘 Tooltip 呈现完整原始 ID 与中途切模型轨迹。
 
 ## 恢复状态机
 

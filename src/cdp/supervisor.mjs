@@ -59,6 +59,7 @@ export class CdpSupervisor {
     await Promise.all([...this.#sessions.values()].map((session) => this.#detach(session)));
     await this.#cycle;
     await Promise.allSettled(this.#bridgeWrites.keys());
+    this.registry.notifyAllDisconnected?.();
     this.#failures = 0;
   }
 
@@ -136,6 +137,7 @@ export class CdpSupervisor {
     const disconnected = () => {
       if (!this.#active(session)) return;
       this.#sessions.delete(target.id);
+      this.registry.notifyTargetDisconnected?.(target.id);
       client.close();
       if (this.#lifecycle && !this.#cycle) this.#schedule(this.#retryDelay());
     };
@@ -154,6 +156,7 @@ export class CdpSupervisor {
     client.on('Runtime.executionContextsCleared', () => {
       session.contexts.clear();
       session.hydratedContext = undefined;
+      if (this.#current(session)) this.registry.notifyTargetDisconnected?.(target.id);
     });
     client.on('Page.frameNavigated', ({ frame }) => {
       if (!frame?.id || frame.parentId) return;
@@ -217,6 +220,7 @@ export class CdpSupervisor {
       await this.#evaluate(session, session.needsSync ? disposePageForSync : disposePage, top);
       session.bridgeContext = undefined;
     }
+    this.registry.notifyTargetDisconnected?.(session.target.id);
     return false;
   }
 
@@ -247,7 +251,7 @@ export class CdpSupervisor {
     return true;
   }
 
-  #operate(session, action) {
+  #operate(session, action, { markDirtyOnFailure = true } = {}) {
     const work = session.work.then(async () => {
       if (!session.ready) await session.initializing;
       if (!this.#active(session) || !session.ready || !session.client.isOpen()) return false;
@@ -258,7 +262,7 @@ export class CdpSupervisor {
     }).then((result) => {
       const synced = result != null && result !== false;
       const current = this.#sessions.get(session.target.id);
-      if (!synced && (!current || current === session)) {
+      if (markDirtyOnFailure && !synced && (!current || current === session)) {
         session.needsSync = true;
         this.#dirtyTargets.add(session.target.id);
       }
@@ -321,6 +325,7 @@ export class CdpSupervisor {
     // dispose 的 Runtime.evaluate 返回前，桥接会补报已有快照。
     await this.#drainBridgeWrites(session);
     this.#sessions.delete(session.target.id);
+    this.registry.notifyTargetDisconnected?.(session.target.id);
     session.client.close();
   }
 
@@ -345,7 +350,23 @@ export class CdpSupervisor {
     return syncSummary(sessions.length, sessions.filter((_, index) => !results[index]).map(({ target }) => target.id));
   }
 
-  broadcastConfig(config) { return this.#broadcast(this.registry.buildConfigDispatch(config)); }
+  sendCommand(targetId, moduleId, command, payload) {
+    const session = this.#sessions.get(targetId);
+    if (!session || session.detaching) return Promise.resolve(false);
+    const expression = this.registry.buildDispatch(moduleId, command, payload);
+    // 增量推送失败不置脏整页 needsSync，避免牵连其他模块触发重挂，由调用方按返回值决定是否重试。
+    return this.#operate(session, async () => {
+      const top = this.#topContext(session);
+      if (!top || session.hydratedContext !== top || !this.#active(session)) return false;
+      const result = await this.#evaluate(session, expression, top);
+      return this.#active(session) ? result : false;
+    }, { markDirtyOnFailure: false });
+  }
+
+  broadcastConfig(config) {
+    this.registry.notifyConfig?.(config);
+    return this.#broadcast(this.registry.buildConfigDispatch(config));
+  }
   broadcastCommand(moduleId, command, payload) { return this.#broadcast(this.registry.buildDispatch(moduleId, command, payload)); }
 
   getStatus() {

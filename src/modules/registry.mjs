@@ -1,11 +1,13 @@
 import { buildPageBootstrap, pageValue } from './page-runtime.mjs';
 import { scrollKeeperModule } from './scroll-keeper/module.mjs';
+import { subagentModelBadgeModule } from './subagent-model-badge/module.mjs';
 
 export class ModuleRegistry {
   #modules = new Map();
 
-  constructor({ stateStore } = {}) {
+  constructor({ stateStore, modelResolver } = {}) {
     if (stateStore) this.register(scrollKeeperModule(stateStore));
+    if (modelResolver) this.register(subagentModelBadgeModule(modelResolver));
   }
 
   register(module) {
@@ -54,6 +56,18 @@ export class ModuleRegistry {
     const module = this.#modules.get(message?.module);
     if (!module || typeof message.type !== 'string') return false;
     return module.handleBridge?.(message.type, message.payload, context) ?? false;
+  }
+
+  notifyConfig(config) {
+    for (const [id, module] of this.#modules) module.onConfig?.(config?.modules?.[id]);
+  }
+
+  notifyTargetDisconnected(targetId) {
+    for (const module of this.#modules.values()) module.onTargetDisconnected?.(targetId);
+  }
+
+  notifyAllDisconnected() {
+    for (const module of this.#modules.values()) module.onAllDisconnected?.();
   }
 
   async getStatus(config) {

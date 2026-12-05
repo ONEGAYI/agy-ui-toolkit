@@ -2,12 +2,13 @@
   "name": "agy-ui-toolkit",
   "displayName": "AGY UI Toolkit",
   "version": "0.1.0",
-  "description": "通过 CDP 为 Antigravity 桌面端提供可扩展的 UI 增强，内置 scroll-keeper，自动保存并恢复各会话的浏览滚动位置。",
+  "description": "通过 CDP 为 Antigravity 桌面端提供可扩展的 UI 增强，内置 scroll-keeper（会话滚动位置记忆）与 subagent-model-badge（子代理真实模型徽章）。",
   "logo": "assets/logo.svg",
   "author": { "name": "SUIAN" },
   "suggestedPrompts": [
     "查看 AGY UI Toolkit 的连接状态和已保存的会话数量",
     "列出最近保存的会话滚动位置",
-    "关闭历史自动翻页，保留会话滚动恢复"
+    "关闭历史自动翻页，保留会话滚动恢复",
+    "查看或调整子代理真实模型徽章配置"
   ]
 }

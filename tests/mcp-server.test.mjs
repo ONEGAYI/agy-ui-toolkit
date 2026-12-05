@@ -47,12 +47,13 @@ function readFrames(buffer) {
 
 async function startHost(t, cwd = projectRoot) {
   const dir = await testDirectory(t);
+  const agyDir = path.join(dir, 'antigravity');
   const config = path.join(dir, 'config.json');
   const state = path.join(dir, 'scroll-positions.json');
   await writeFile(config, JSON.stringify({ activePortFileOverride: path.join(dir, 'missing-port') }));
   await writeFile(state, JSON.stringify({ version: 1, positions: { sample: position('sample') } }));
   const child = spawn(process.execPath, ['src/index.mjs'], {
-    cwd, env: { ...process.env, AGY_UI_TOOLKIT_DATA_DIR: dir },
+    cwd, env: { ...process.env, AGY_UI_TOOLKIT_DATA_DIR: dir, AGY_ANTIGRAVITY_DIR: agyDir },
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
@@ -93,7 +94,12 @@ test('MCP NDJSON：握手、5 个工具真实调用、协议错误、干净 EOF'
   const { child, config, state, completion } = await startHost(t);
   child.stdin.end([
     init(1), initialized, request(2, 'tools/list'), call(3, 'toolkit_status'), call(4, 'scroll_keeper_list'),
-    call(5, 'toolkit_configure', { modules: { 'scroll-keeper': { enabled: false, bottomThresholdPx: 78 } } }),
+    call(5, 'toolkit_configure', {
+      modules: {
+        'scroll-keeper': { enabled: false, bottomThresholdPx: 78 },
+        'subagent-model-badge': { pollIntervalMs: 2000, showFullView: false },
+      },
+    }),
     call(6, 'scroll_keeper_clear', { cascadeId: 'sample' }), call(7, 'toolkit_reattach'),
     call(8, 'scroll_keeper_list'), request(9, 'unknown/method'), call(10, 'scroll_keeper_clear', {}),
     request(11, 'ping'),
@@ -104,11 +110,16 @@ test('MCP NDJSON：握手、5 个工具真实调用、协议错误、干净 EOF'
   const byId = new Map(frames.map(([, message]) => [message.id, message]));
   assert.equal(byId.get(1).result.protocolVersion, '2025-06-18');
   assert.equal(byId.get(1).result.serverInfo.name, 'agy-ui-toolkit');
-  assert.deepEqual(byId.get(2).result.tools.map((tool) => tool.name).sort(),
-    ['toolkit_status', 'toolkit_configure', 'scroll_keeper_list', 'scroll_keeper_clear', 'toolkit_reattach'].sort());
+  assert.deepEqual(byId.get(2).result.tools.map((tool) => tool.name).sort(), [
+    'toolkit_status', 'toolkit_configure', 'scroll_keeper_list',
+    'scroll_keeper_clear', 'toolkit_reattach',
+  ].sort());
   assert.equal(content(byId.get(3)).modules['scroll-keeper'].savedConversations, 1);
+  assert.equal(content(byId.get(3)).modules['subagent-model-badge'].enabled, true);
   assert.equal(content(byId.get(4)).positions[0].cascadeId, 'sample');
   assert.equal(content(byId.get(5)).config.modules['scroll-keeper'].bottomThresholdPx, 78);
+  assert.equal(content(byId.get(5)).config.modules['subagent-model-badge'].pollIntervalMs, 2000);
+  assert.equal(content(byId.get(5)).config.modules['subagent-model-badge'].showFullView, false);
   assert.deepEqual(content(byId.get(5)).sync, { total: 0, synced: 0, failedTargetIds: [] });
   assert.equal(content(byId.get(6)).cleared, 1);
   assert.deepEqual(content(byId.get(6)).sync, { total: 0, synced: 0, failedTargetIds: [] });
@@ -118,6 +129,7 @@ test('MCP NDJSON：握手、5 个工具真实调用、协议错误、干净 EOF'
   assert.equal(byId.get(10).result.isError, true);
   assert.deepEqual(byId.get(11).result, {});
   assert.equal(JSON.parse(await readFile(config, 'utf8')).modules['scroll-keeper'].enabled, false);
+  assert.equal(JSON.parse(await readFile(config, 'utf8')).modules['subagent-model-badge'].pollIntervalMs, 2000);
   assert.deepEqual(JSON.parse(await readFile(state, 'utf8')).positions, {});
 });
 

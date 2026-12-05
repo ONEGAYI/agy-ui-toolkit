@@ -3,7 +3,8 @@ import path from 'node:path';
 import { isObject, readJsonFile, writeJsonAtomically } from './json-file.mjs';
 
 export const SCROLL_KEEPER_ID = 'scroll-keeper';
-const moduleDefaults = Object.freeze({
+export const SUBAGENT_MODEL_BADGE_ID = 'subagent-model-badge';
+const scrollKeeperDefaults = Object.freeze({
   enabled: true,
   bottomThresholdPx: 72,
   maxSavedConversations: 200,
@@ -13,24 +14,37 @@ const moduleDefaults = Object.freeze({
   maxPaginateSteps: 8,
   paginateTimeoutMs: 6000,
 });
+const subagentModelBadgeDefaults = Object.freeze({
+  enabled: true,
+  pollIntervalMs: 1500,
+  showFullView: true,
+});
 export const DEFAULT_CONFIG = Object.freeze({
   cdpPortOverride: null,
   activePortFileOverride: null,
-  modules: Object.freeze({ [SCROLL_KEEPER_ID]: moduleDefaults }),
+  modules: Object.freeze({
+    [SCROLL_KEEPER_ID]: scrollKeeperDefaults,
+    [SUBAGENT_MODEL_BADGE_ID]: subagentModelBadgeDefaults,
+  }),
 });
 
-const maxTimerMs = 2_147_483_647;
+export const MAX_TIMER_MS = 2_147_483_647;
 const integerSchema = (minimum, maximum = Number.MAX_SAFE_INTEGER) => ({ type: 'integer', minimum, maximum });
 const booleanSchema = { type: 'boolean' };
 export const scrollKeeperConfigProperties = Object.freeze({
   enabled: booleanSchema,
   bottomThresholdPx: integerSchema(0),
   maxSavedConversations: integerSchema(1),
-  restoreWindowMs: integerSchema(1, maxTimerMs),
-  settleMs: integerSchema(0, maxTimerMs),
+  restoreWindowMs: integerSchema(1, MAX_TIMER_MS),
+  settleMs: integerSchema(0, MAX_TIMER_MS),
   autoPaginateHistory: booleanSchema,
   maxPaginateSteps: integerSchema(0),
-  paginateTimeoutMs: integerSchema(1, maxTimerMs),
+  paginateTimeoutMs: integerSchema(1, MAX_TIMER_MS),
+});
+export const subagentModelBadgeConfigProperties = Object.freeze({
+  enabled: booleanSchema,
+  pollIntervalMs: integerSchema(20, MAX_TIMER_MS),
+  showFullView: booleanSchema,
 });
 
 export function resolveDataDir() {
@@ -38,6 +52,16 @@ export function resolveDataDir() {
     || (process.env.LOCALAPPDATA
       ? path.join(process.env.LOCALAPPDATA, 'agy-ui-toolkit')
       : path.join(os.homedir(), '.local', 'share', 'agy-ui-toolkit'));
+}
+
+function validateModuleConfig(moduleId, values, schema) {
+  for (const [key, value] of Object.entries(values)) {
+    const rule = Object.hasOwn(schema, key) && schema[key];
+    if (!rule || (rule.type === 'boolean' ? typeof value !== 'boolean'
+      : (!Number.isSafeInteger(value) || value < rule.minimum || value > rule.maximum))) {
+      throw new TypeError(moduleId + ' 配置项不合法：' + key);
+    }
+  }
 }
 
 function mergeConfig(base, patch) {
@@ -63,14 +87,9 @@ function mergeConfig(base, patch) {
     throw new TypeError('activePortFileOverride 必须是非空路径或 null');
   }
   const keeper = config.modules[SCROLL_KEEPER_ID];
-  for (const [key, value] of Object.entries(keeper)) {
-    const rule = Object.hasOwn(scrollKeeperConfigProperties, key) && scrollKeeperConfigProperties[key];
-    if (!rule || (rule.type === 'boolean' ? typeof value !== 'boolean'
-      : (!Number.isSafeInteger(value) || value < rule.minimum || value > rule.maximum))) {
-      throw new TypeError('scroll-keeper 配置项不合法：' + key);
-    }
-  }
+  validateModuleConfig(SCROLL_KEEPER_ID, keeper, scrollKeeperConfigProperties);
   if (keeper.settleMs > keeper.restoreWindowMs) throw new TypeError('settleMs 不得超过 restoreWindowMs');
+  validateModuleConfig(SUBAGENT_MODEL_BADGE_ID, config.modules[SUBAGENT_MODEL_BADGE_ID], subagentModelBadgeConfigProperties);
   return config;
 }
 

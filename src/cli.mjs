@@ -63,7 +63,7 @@ async function list(dataDir, json) {
 }
 
 async function run() {
-  const { supervisor } = await createToolkitRuntime();
+  const { supervisor, modelResolver } = await createToolkitRuntime();
   let stop;
   const stopping = new Promise((resolve) => { stop = resolve; });
   process.once('SIGINT', stop);
@@ -74,6 +74,7 @@ async function run() {
     await stopping;
   } finally {
     await supervisor.stop();
+    modelResolver?.dispose();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }

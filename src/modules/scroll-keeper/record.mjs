@@ -1,6 +1,7 @@
+import { isCascadeId } from '../../cascade-id.mjs';
 import { isObject } from '../../json-file.mjs';
 
-export const isCascadeId = (id) => typeof id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(id);
+export { isCascadeId };
 export const isPositionTimestamp = (value) => Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000;
 const nonnegative = (value) => Number.isFinite(value) && value >= 0;
 const isoTimestamp = /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/;

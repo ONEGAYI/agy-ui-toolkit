@@ -13,6 +13,7 @@ async function main() {
     await server.serve();
   } finally {
     await runtime.supervisor.stop();
+    runtime.modelResolver?.dispose();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }
