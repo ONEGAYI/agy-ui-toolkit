@@ -71,9 +71,33 @@ class Events {
   count(name) { return this.listeners.get(name)?.size ?? 0; }
 }
 
+class TextNode {
+  nodeType = 3;
+  parentNode = null;
+
+  constructor(value = '', measureRange = null) {
+    this.nodeValue = String(value);
+    this._measureRange = measureRange;
+  }
+
+  get textContent() { return this.nodeValue; }
+  get isConnected() { return Boolean(this.parentNode?.isConnected); }
+}
+
+class CommentNode {
+  nodeType = 8;
+  parentNode = null;
+
+  constructor(value = '') { this.nodeValue = String(value); }
+  get textContent() { return ''; }
+  get isConnected() { return Boolean(this.parentNode?.isConnected); }
+}
+
 class Element extends Events {
+  nodeType = 1;
   parentNode = null;
   children = [];
+  childNodes = [];
   className = '';
   style = {};
   #text = '';
@@ -94,7 +118,8 @@ class Element extends Events {
 
   appendChild(node) {
     if (node.parentNode) node.parentNode.remove(node);
-    this.children.push(node);
+    this.childNodes.push(node);
+    if (node.nodeType === 1) this.children.push(node);
     node.parentNode = this;
     this._onMutate?.(this);
     return node;
@@ -105,15 +130,19 @@ class Element extends Events {
       this.parentNode?.remove(this);
       return;
     }
-    const index = this.children.indexOf(node);
-    if (index === -1) return;
-    this.children.splice(index, 1);
+    const nodeIndex = this.childNodes.indexOf(node);
+    if (nodeIndex === -1) return;
+    this.childNodes.splice(nodeIndex, 1);
+    if (node.nodeType === 1) {
+      const elemIndex = this.children.indexOf(node);
+      if (elemIndex !== -1) this.children.splice(elemIndex, 1);
+    }
     node.parentNode = null;
     this._onMutate?.(this);
   }
 
   replaceChildren(...nodes) {
-    for (const child of [...this.children]) this.remove(child);
+    for (const child of [...this.childNodes]) this.remove(child);
     this.#text = '';
     for (const node of nodes) {
       if (typeof node === 'string') this.#text += node;
@@ -122,12 +151,12 @@ class Element extends Events {
   }
 
   get textContent() {
-    if (this.children.length === 0) return this.#text;
-    return this.#text + this.children.map((child) => child.textContent).join('');
+    if (this.childNodes.length === 0) return this.#text;
+    return this.#text + this.childNodes.map((child) => child.textContent).join('');
   }
 
   set textContent(value) {
-    for (const child of [...this.children]) this.remove(child);
+    for (const child of [...this.childNodes]) this.remove(child);
     this.#text = value == null ? '' : String(value);
   }
 
@@ -140,7 +169,9 @@ class Element extends Events {
   }
 
   get isConnected() { return this.kind === 'document' || Boolean(this.parentNode?.isConnected); }
-  contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+  contains(node) {
+    return node === this || this.childNodes.some((child) => (child.nodeType === 1 ? child.contains(node) : child === node));
+  }
   getAttribute(name) { return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null; }
   setAttribute(name, value) {
     this.attrs[name] = String(value);
@@ -200,6 +231,28 @@ export function createPage({ host = true } = {}) {
   if (host) root.append(shell);
   shell.append(body);
   document.createElement = (tag) => makeEl(tag.toLowerCase(), {}, { tagName: tag });
+  document.createTextNode = (text, measureRange) => new TextNode(text, measureRange);
+  document.createComment = (text) => new CommentNode(text);
+  document.createRange = () => {
+    let targetNode = null;
+    let start = 0;
+    let end = 0;
+    return {
+      selectNodeContents(node) {
+        targetNode = node;
+        start = 0;
+        end = node?.nodeType === 3 ? node.nodeValue.length : (node?.childNodes?.length ?? 0);
+      },
+      setStart(node, offset) { targetNode = node; start = offset; },
+      setEnd(node, offset) { targetNode = node; end = offset; },
+      getBoundingClientRect() {
+        if (targetNode?.nodeType === 3 && targetNode._measureRange) {
+          return targetNode._measureRange(start, end);
+        }
+        return targetNode?.getBoundingClientRect?.() ?? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+      },
+    };
+  };
 
   const window = new Events();
   window.top = window;
@@ -255,6 +308,10 @@ export function createPage({ host = true } = {}) {
 
   const context = vm.createContext({
     window, document, MutationObserver, ResizeObserver, URLSearchParams,
+    getComputedStyle: (node) => {
+      if (node?.nodeType !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
+      return node._computedStyle ?? node.style ?? {};
+    },
     performance: { now: () => clock.now },
     setTimeout: clock.set, clearTimeout: clock.clear,
     requestAnimationFrame: (fn) => clock.set(() => fn(clock.now), 16),
@@ -340,12 +397,15 @@ export function createPage({ host = true } = {}) {
     };
     const applySteps = (newSteps) => {
       for (const child of [...content.children]) content.remove(child);
-      for (const [index, offset, height = 100] of newSteps) {
+      for (const [index, offset, height = 100, builder] of newSteps) {
         const step = makeEl('step', { 'data-step-index': String(index) });
         step.getBoundingClientRect = () => {
           const top = viewport.top + offset - viewport.scrollTop;
           return { top, bottom: top + height };
         };
+        if (typeof builder === 'function') {
+          builder(step, { viewport, offset, makeEl, createTextNode: document.createTextNode, createComment: document.createComment });
+        }
         content.append(step);
       }
     };

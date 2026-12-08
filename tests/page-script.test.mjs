@@ -607,3 +607,151 @@ test('小幅溢出变宽暂消溢出后护航窗口内不覆写原锚点，再�
   page.clock.advance(32);
   assert.equal(viewport.scrollTop, 125);
 });
+
+function buildWrappedLongStep(step, { viewport, offset, makeEl, createTextNode }) {
+  const para1Height = () => (viewport.clientWidth <= 600 ? 1120 : 560);
+  const charsPerLine = () => (viewport.clientWidth <= 600 ? 25 : 50);
+  const lineHeight = 20;
+  const textContent = 'A'.repeat(1000);
+
+  const sticky = makeEl('div');
+  sticky.style.position = 'sticky';
+  sticky.getBoundingClientRect = () => ({ top: viewport.top, bottom: viewport.top + 32, width: viewport.clientWidth, height: 32 });
+
+  const para1 = makeEl('p', {}, { tagName: 'P' });
+  para1.getBoundingClientRect = () => {
+    const top = viewport.top + offset + 40 - viewport.scrollTop;
+    const height = para1Height();
+    return { top, bottom: top + height, width: viewport.clientWidth, height };
+  };
+  const para1Text = createTextNode('P'.repeat(400), (start, end) => {
+    const top = viewport.top + offset + 40 - viewport.scrollTop;
+    const height = para1Height();
+    return start >= end ? { top: 0, bottom: 0, width: 0, height: 0 }
+      : { top, bottom: top + height, width: viewport.clientWidth, height };
+  });
+  para1.append(para1Text);
+
+  const para2 = makeEl('p', {}, { tagName: 'P' });
+  const para2Top = () => viewport.top + offset + 40 + para1Height() - viewport.scrollTop;
+  para2.getBoundingClientRect = () => {
+    const top = para2Top();
+    const lines = Math.ceil(textContent.length / charsPerLine());
+    const height = lines * lineHeight;
+    return { top, bottom: top + height, width: viewport.clientWidth, height };
+  };
+  const para2Text = createTextNode(textContent, (start, end) => {
+    if (start >= end) return { top: 0, bottom: 0, width: 0, height: 0 };
+    const perLine = charsPerLine();
+    const firstLine = Math.floor(start / perLine);
+    const lastLine = Math.floor((end - 1) / perLine);
+    const baseTop = para2Top();
+    const top = baseTop + firstLine * lineHeight;
+    const bottom = baseTop + (lastLine + 1) * lineHeight;
+    return { top, bottom, width: viewport.clientWidth, height: bottom - top };
+  });
+  para2.append(para2Text);
+  step.append(sticky, para1, para2);
+}
+
+test('长步骤中段阅读时打开侧栏，视窗可见第一行钉死原字符偏移而非步骤顶部', () => {
+  const { page, viewport } = mountAnchoredPanel(1004, {
+    clientWidth: 1000, scrollHeight: 2500,
+    steps: [[42, 200, 2000, buildWrappedLongStep]],
+  });
+
+  // 宽度缩窄到 550：步骤 42 顶部仍在 200，但 para1 从 560 增高到 1120，且 para2 前 500 字从 200 增高到 400。
+  // 原先位于 y=1000（viewportTop - 4px）的 char 500 现被推到 y=1760，scrollTop 应精确定位到 1764。
+  viewport.resizeViewport(550, { scrollHeight: 4100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1764);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+
+  // 关闭侧栏恢复宽屏，char 500 回到 y=1000，scrollTop 应准确回归 1004。
+  viewport.resizeViewport(1000, { scrollHeight: 2500 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1004);
+});
+
+test('恢复收敛后未手动滚动但外部点击打开侧栏时，依然钉死当前可见第一行且不误写盘', () => {
+  const page = createPage();
+  const sidebarBtn = page.addSidebar();
+  const { viewport } = page.addPanel('a', {
+    clientWidth: 1000, scrollHeight: 2500,
+    steps: [[42, 200, 2000, buildWrappedLongStep]],
+  });
+  mount(page, { a: position('a', { stepIndex: 42, offsetFromViewportTop: -804, scrollTop: 1004, scrollHeight: 2500 }) });
+  page.clock.advance(500);
+  assert.equal(viewport.scrollTop, 1004);
+  assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+
+  // 即使期间发生了被 awaitingUserScroll 拦住的原生漂移跟底，外部点击也不得用漂移后的底部行覆盖原行锚点。
+  viewport.nativeScroll(2150);
+  page.window.emit('pointerdown', { target: sidebarBtn });
+  viewport.resizeViewport(550, { scrollHeight: 4100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1764);
+  assert.deepEqual(page.messages, []);
+});
+
+test('跳过注释、fixed、隐藏节点与 display:contents 包装，且 0x0 隐藏锚点回退到步骤兜底', () => {
+  const page = createPage();
+  let imgVisible = true;
+  let imgOffset = 700;
+  const { viewport } = page.addPanel('a', {
+    clientWidth: 1000, scrollHeight: 2500,
+    steps: [[42, 200, 2000, (step, { viewport: vp, makeEl, createComment }) => {
+      const comment = createComment('$');
+      const fixed = makeEl('div');
+      fixed.style.position = 'fixed';
+      fixed.getBoundingClientRect = () => ({ top: vp.top, bottom: vp.top + 36, width: vp.clientWidth, height: 36 });
+      const hidden = makeEl('div');
+      hidden.style.display = 'none';
+      hidden.getBoundingClientRect = () => ({ top: vp.top, bottom: vp.top + 40, width: vp.clientWidth, height: 40 });
+      const invis = makeEl('div');
+      invis.style.visibility = 'hidden';
+      invis.getBoundingClientRect = () => ({ top: vp.top, bottom: vp.top + 40, width: vp.clientWidth, height: 40 });
+
+      const contents = makeEl('div');
+      contents.style.display = 'contents';
+      contents.getBoundingClientRect = () => ({ top: 0, bottom: 0, width: 0, height: 0 });
+      const img = makeEl('img', {}, { tagName: 'IMG' });
+      img.getBoundingClientRect = () => (imgVisible
+        ? { top: vp.top + imgOffset - vp.scrollTop, bottom: vp.top + imgOffset - vp.scrollTop + 180, width: 320, height: 180 }
+        : { top: 0, bottom: 0, width: 0, height: 0 });
+      contents.append(img);
+      step.append(comment, fixed, hidden, invis, contents);
+    }]],
+  });
+  mount(page);
+  page.window.emit('wheel', { target: viewport });
+  viewport.nativeScroll(710);
+  page.clock.advance(300);
+  page.messages.length = 0;
+
+  // 先验证正常跳过滤镜并按 display:contents 内的 IMG 钉死。
+  imgOffset = 1000;
+  viewport.resizeViewport(550, { scrollHeight: 3100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1010);
+  page.clock.advance(500);
+
+  // 若先前锚定的 IMG 变为 display:none（0x0 矩形），应退回步骤锚点而非误跳回 top=0。
+  imgVisible = false;
+  viewport.resizeViewport(500, { scrollHeight: 3100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 710);
+});
+
+test('清盘无记录时即使外部点击且处于非贴底位置，重排也不干预', () => {
+  const { page, viewport } = mountAnchoredPanel(710);
+  const sidebarBtn = page.addSidebar();
+  page.command('clear', { all: true });
+  viewport.calls.length = 0;
+  page.window.emit('pointerdown', { target: sidebarBtn });
+  viewport.resizeViewport(550, { scrollHeight: 2900, steps: [[42, 700, 140]] });
+  page.clock.advance(500);
+  assert.deepEqual(viewport.calls, []);
+  assert.deepEqual(page.messages, []);
+});
