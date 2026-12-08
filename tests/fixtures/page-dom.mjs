@@ -312,8 +312,8 @@ export function createPage({ host = true } = {}) {
     return { inputBox, footer, leftGroup, innerGroup, rolePill, slot, setFooterWidth };
   }
 
-  function addPanel(id, { scrollHeight = 2100, clientHeight = 350, scrollTop = scrollHeight - clientHeight,
-    decoy = false, wrap = true, steps = [[42, 420], [43, 520]] } = {}) {
+  function addPanel(id, { scrollHeight = 2100, clientHeight = 350, clientWidth = 1000,
+    scrollTop = scrollHeight - clientHeight, decoy = false, wrap = true, steps = [[42, 420], [43, 520]] } = {}) {
     const panel = makeEl('panel', { 'data-cascade-id': id });
     const viewport = makeEl('viewport');
     const content = makeEl('content');
@@ -324,8 +324,10 @@ export function createPage({ host = true } = {}) {
       overlay.append(viewport);
     } else panel.append(viewport);
     viewport.append(content);
-    Object.assign(viewport, { scrollHeight, clientHeight, scrollTop, top: 30, calls: [] });
-    viewport.getBoundingClientRect = () => ({ top: viewport.top, bottom: viewport.top + viewport.clientHeight });
+    Object.assign(viewport, { scrollHeight, clientHeight, clientWidth, scrollTop, top: 30, calls: [] });
+    viewport.getBoundingClientRect = () => ({
+      top: viewport.top, bottom: viewport.top + viewport.clientHeight, width: viewport.clientWidth,
+    });
     viewport.nativeScroll = (top) => {
       viewport.scrollTop = Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight));
       viewport.emit('scroll');
@@ -336,7 +338,7 @@ export function createPage({ host = true } = {}) {
       viewport.nativeScroll(top);
       viewport.onProgrammaticScroll?.(top, previous);
     };
-    viewport.setSteps = (newSteps) => {
+    const applySteps = (newSteps) => {
       for (const child of [...content.children]) content.remove(child);
       for (const [index, offset, height = 100] of newSteps) {
         const step = makeEl('step', { 'data-step-index': String(index) });
@@ -346,9 +348,20 @@ export function createPage({ host = true } = {}) {
         };
         content.append(step);
       }
+    };
+    viewport.setSteps = (newSteps) => {
+      applySteps(newSteps);
       notify('mutation', content);
     };
     viewport.resizeContent = () => notify('resize', content);
+    viewport.resizeViewport = (width = viewport.clientWidth, { scrollHeight: nextHeight, clientHeight: nextClientHeight,
+      steps: nextSteps } = {}) => {
+      viewport.clientWidth = width;
+      if (nextHeight !== undefined) viewport.scrollHeight = nextHeight;
+      if (nextClientHeight !== undefined) viewport.clientHeight = nextClientHeight;
+      if (nextSteps !== undefined) applySteps(nextSteps);
+      notify('resize', viewport);
+    };
     viewport.setSteps(steps);
     body.append(panel);
     notify('mutation', body);

@@ -26,6 +26,11 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     const { scrollTop, scrollHeight, clientHeight } = viewport;
     return { scrollTop: Math.max(0, scrollTop), scrollHeight, clientHeight };
   };
+  const measureWidth = (viewport) => {
+    if (!viewport?.isConnected || viewport.clientHeight < 50) return null;
+    const width = Number.isFinite(viewport.clientWidth) ? viewport.clientWidth : viewport.getBoundingClientRect?.().width;
+    return Number.isFinite(width) && width > 0 ? width : null;
+  };
   const steps = (viewport) => viewport.querySelectorAll('[data-step-index]');
   const findViewport = (panel) => panel.querySelector(viewportPath) || panel.querySelector(viewportSelector);
   const indexOfStep = (node) => {
@@ -110,7 +115,8 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   }
 
   function onScroll(binding) {
-    if (binding.restore || binding.awaitingUserScroll || disposed || unloading || isProgrammatic(binding)) return;
+    if (binding.restore || disposed || unloading || isProgrammatic(binding)) return;
+    if (syncWidthChange(binding) || binding.awaitingUserScroll) return;
     binding.skipCapture = false;
     // 缓存立即采样，桥接限频；React 可以在下一条滚动事件后立刻卸载旧 DOM。
     takeSnapshot(binding);
@@ -137,14 +143,15 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   }
 
   class RestoreSession {
-    constructor(binding, saved) {
+    constructor(binding, saved, mode = 'restore') {
       this.binding = binding;
       this.saved = saved;
+      this.mode = mode;
       this.phase = 'waiting';
       this.deadline = now() + options.restoreWindowMs;
       this.probes = 0;
       this.noProgress = 0;
-      this.historyExhausted = false;
+      this.historyExhausted = mode === 'resize';
       this.waitingForSteps = false;
       this.stableSince = null;
       this.children = new Set();
@@ -166,6 +173,14 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       for (const child of this.children) if (!current.has(child)) this.resize.unobserve(child);
       for (const child of current) if (!this.children.has(child)) this.resize.observe(child);
       this.children = current;
+    }
+
+    onWidthChange(time) {
+      if (this.phase === 'idle') return;
+      if (this.phase !== 'history') this.deadline = Math.max(this.deadline, time + options.restoreWindowMs);
+      this.stableSince = null;
+      this.arm(this.deadline);
+      this.schedule();
     }
 
     schedule() {
@@ -270,7 +285,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
         this.phase = 'settling';
         this.deadline = time + options.restoreWindowMs;
         this.stableSince = null;
-        this.waitingForSteps = this.saved.stepIndex != null && this.probes === 0;
+        this.waitingForSteps = this.mode !== 'resize' && this.saved.stepIndex != null && this.probes === 0;
       }
       // 视口先有溢出不代表历史已加载；先定位兜底，等首批步骤再决定是否翻页。
       this.waitingForSteps &&= !this.historyExhausted && snapshot.minStepIndex === null;
@@ -293,7 +308,8 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       if (this.phase === 'idle') return;
       this.phase = 'idle';
       this.binding.lastRestoreReason = reason;
-      if (reason === 'settled' || reason === 'timeout' || reason === 'no_overflow' || reason === 'no_target') {
+      if (this.mode !== 'resize'
+        && (reason === 'settled' || reason === 'timeout' || reason === 'no_overflow' || reason === 'no_target')) {
         this.binding.awaitingUserScroll = true;
       }
       if (this.binding.restore === this) this.binding.restore = null;
@@ -304,8 +320,38 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     }
   }
 
+  function syncWidthChange(binding) {
+    if (disposed || unloading || !options.enabled) return false;
+    const width = measureWidth(binding.viewport);
+    if (width === null) return false;
+    if (binding.lastWidth === null) {
+      binding.lastWidth = width;
+      return false;
+    }
+    // 比较上次已确认宽度而非逐帧覆盖，避免动画或慢速拖拽按 1px 步进时漏检。
+    if (Math.abs(width - binding.lastWidth) < 2) return false;
+    binding.lastWidth = width;
+    if (binding.restore) {
+      binding.restore.onWidthChange(now());
+      return true;
+    }
+    const saved = positions.get(binding.cascadeId);
+    if (saved && !saved.isAtBottom) binding.restore = new RestoreSession(binding, saved, 'resize');
+    // 只要伴随有效宽度变化，就拦住当帧可能漂移的 scroll 采样，避免覆盖贴底/空记录或原锚点。
+    return true;
+  }
+
+  const viewportResizeObserver = new ResizeObserver((entries) => {
+    if (disposed || !options.enabled || !Array.isArray(entries)) return;
+    for (const entry of entries) {
+      const binding = bindings.get(entry.target);
+      if (binding) syncWidthChange(binding);
+    }
+  });
+
   function unbind(binding, save) {
     binding.viewport.removeEventListener('scroll', binding.scroll);
+    viewportResizeObserver.unobserve(binding.viewport);
     binding.restore?.cancel('unbound');
     if (save) flush(binding, false);
     else clearSaveTimers(binding);
@@ -313,10 +359,14 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   }
 
   function bind(viewport, panel, cascadeId) {
-    const binding = { viewport, panel, cascadeId, restore: null, pending: null, publishedAt: -Infinity, skipCapture: true };
+    const binding = {
+      viewport, panel, cascadeId, restore: null, pending: null, publishedAt: -Infinity, skipCapture: true,
+      lastWidth: measureWidth(viewport),
+    };
     binding.scroll = () => onScroll(binding);
     bindings.set(viewport, binding);
     viewport.addEventListener('scroll', binding.scroll, { passive: true });
+    viewportResizeObserver.observe(viewport);
     const touchedPanel = userTouchedPanels.delete(panel);
     const touchedViewport = userTouchedPanels.delete(viewport);
     const saved = positions.get(cascadeId);
@@ -368,6 +418,8 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     binding.restore?.cancel('user_input');
     binding.awaitingUserScroll = false;
     binding.programmatic = undefined;
+    const width = measureWidth(binding.viewport);
+    if (width !== null) binding.lastWidth = width;
   }
 
   function rememberInput(panel, viewport) {
@@ -413,6 +465,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     scanTimer = undefined;
     mainObserver.disconnect();
     rootObserver.disconnect();
+    viewportResizeObserver.disconnect();
     scanRoot = fallbackRoot = undefined;
     for (const binding of bindings.values()) unbind(binding, save);
   }
