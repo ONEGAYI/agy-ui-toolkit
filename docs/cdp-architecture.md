@@ -58,6 +58,8 @@ Antigravity 的 `ConversationService` 与 `conversation_summaries.db` 均不返�
 
 AGY 按 `key=cascadeId` 重建视口。原生 `useLayoutEffect` 立即滚底；当距离底部仍在约 70px 内，原生 `ResizeObserver` 也会继续跟底。`scroll-keeper` 结合 `ResizeObserver`（视口及直接子节点）、`MutationObserver` 和逐帧校正，在 `restoreWindowMs` 内维持锚点偏移。目标距底不超过 `bottomThresholdPx` 时，即使已静默 `settleMs` 也继续校正。恢复收敛、超时，或因无溢出、无可用目标而结束后，只有该面板收到用户输入才恢复采集。
 
+稳态浏览期间，`scroll-keeper` 还会持续监听已绑定视口的宽度变化（忽略高度增长、零宽折叠与 `<2px` 抖动）。在滚动采样、恢复收敛及（处于非贴底且可采集状态时的）`pointerdown` / `keydown` 预触发时，于页内内存记录视窗顶部首个可见行字符级 `Range`（跳过 `sticky`/`fixed`、隐藏节点、非元素注释节点与空白占位，无文本时退回首个可见媒体或步骤叶节点，不采集也不落盘任何消息文本）。当打开/关闭侧栏或拖拽分屏导致主视口宽度变化且已有非贴底记录时，以 `resize` 模式优先按该内存行锚点钉死视窗可见第一行（节点失效或折叠为 `0×0` 时退回 `stepIndex`/比例兜底，不触发滚顶历史翻页、不改动 `awaitingUserScroll` 与磁盘快照），并拦住伴随重排触发的漂移 `scroll` 采样。
+
 捕获阶段会记录绑定前 80ms 扫描间隔内的输入，随后绑定时跳过该面板的自动恢复。面板外的滚轮、触控和点击不影响其他会话；面板外的滚动键只作用于路由 `focused` 的会话，即使该面板尚未绑定也会让权。
 
 长会话先加载末尾切片（实测常见 `startIndex: -50`）。向 `top = 0` 滚动触发原生 `IntersectionObserver` 顶部哨兵，`minStepIndex` 下降代表追加了更早历史。已经在顶部时，先离开哨兵再返回以重新触发。如果视口先有溢出而步骤尚未渲染，先按位置兜底，步骤出现后仍可翻页。两次没有更早节点，或达到次数/耗时上限后，停止探测并尝试兜底。

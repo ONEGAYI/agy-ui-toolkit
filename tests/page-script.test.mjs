@@ -426,3 +426,332 @@ test('清盘补同步后隐藏页面不采样静止视口，用户滚动后隐�
   page.document.emit('visibilitychange');
   assert.deepEqual(page.messages.map(({ payload }) => payload.scrollTop), [650, 720]);
 });
+
+function mountAnchoredPanel(scrollTop = 432, panelOptions = {}, config = {}) {
+  const page = createPage();
+  const added = page.addPanel('a', { clientWidth: 1000, ...panelOptions });
+  mount(page, {}, config);
+  page.window.emit('wheel', { target: added.viewport });
+  added.viewport.nativeScroll(scrollTop);
+  page.clock.advance(300);
+  page.messages.length = 0;
+  return { page, ...added };
+}
+
+test('稳态阅读中打开与关闭侧栏改变主窗宽度时保持锚点不漂移，且不误写盘', () => {
+  const { page, viewport } = mountAnchoredPanel();
+  assert.equal(page.command('snapshot').positions.a.stepIndex, 42);
+  assert.equal(page.command('snapshot').positions.a.offsetFromViewportTop, -12);
+
+  // 打开侧栏使主窗变窄，内容增高且 scrollTop 停留在旧像素 432（相对步骤 42 上移）。
+  viewport.resizeViewport(550, { scrollHeight: 2900, steps: [[30, 420, 140], [42, 700, 140], [43, 840, 140]] });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 712);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+  assert.deepEqual(page.messages, []);
+
+  // 随后关闭侧栏恢复宽屏，仍应回对步骤 42。
+  viewport.resizeViewport(1000, { scrollHeight: 2100, steps: [[42, 420], [43, 520]] });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 432);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+  assert.deepEqual(page.messages, []);
+});
+
+test('主窗变窄或变宽触发重排 scroll 时不以漂移位置覆盖原锚点，仍拉回原锚点', () => {
+  const { page, viewport } = mountAnchoredPanel();
+
+  // 模拟 ResizeObserver 之前布局先触发一次 scroll（此时步骤 42 已下移，旧 scrollTop 落在步骤 30）。
+  viewport.clientWidth = 550;
+  viewport.scrollHeight = 2900;
+  viewport.setSteps([[30, 420, 140], [42, 700, 140]]);
+  viewport.nativeScroll(432);
+  assert.equal(page.command('snapshot').positions.a.stepIndex, 42);
+  assert.deepEqual(page.messages, []);
+
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 712);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').positions.a.stepIndex, 42);
+  assert.deepEqual(page.messages, []);
+});
+
+test('持续动画或拖拽分隔条跨越 1500ms 变窄时全程保锚，停止变化后收敛', () => {
+  const { page, viewport } = mountAnchoredPanel();
+
+  // 每步间隔 160ms（< settleMs 350ms），共 11 步跨越 1760ms（> restoreWindowMs 1500ms），持续触发 onWidthChange 续期。
+  for (let step = 1; step <= 11; step++) {
+    page.clock.advance(160);
+    const width = 1000 - step * 40;
+    const offset = 420 + step * 35;
+    viewport.resizeViewport(width, { scrollHeight: 2100 + step * 80, steps: [[42, offset, 140]] });
+    page.clock.advance(32);
+    assert.equal(viewport.scrollTop, offset + 12);
+    assert.equal(page.command('snapshot').panels[0].phase, 'settling');
+  }
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+  assert.deepEqual(page.messages, []);
+});
+
+test('恢复收敛后未滚轮直接打开侧栏仍可保锚，且维持防覆盖状态', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { clientWidth: 1000 });
+  mount(page, { a: position('a') });
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+
+  viewport.resizeViewport(550, { scrollHeight: 2900, steps: [[42, 700, 140]] });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 712);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+
+  // 尚未有用户输入时，原生跟底不能覆盖原锚点。
+  viewport.nativeScroll(2550);
+  assert.equal(page.command('snapshot').positions.a.stepIndex, 42);
+  assert.deepEqual(page.messages, []);
+});
+
+test('点击会话内卡片打开侧栏后仍保锚，重排期间用户滚轮则立即让权并保存新位置', () => {
+  const { page, panel, viewport } = mountAnchoredPanel();
+
+  // 在会话内点击卡片打开侧栏，随后视口变窄。
+  page.window.emit('pointerdown', { target: panel });
+  page.clock.advance(50);
+  viewport.resizeViewport(550, { scrollHeight: 2900, steps: [[42, 700, 140], [44, 920, 140]] });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 712);
+
+  // 重排护航期间用户主动滚轮到步骤 44，应立刻让权并保存新锚点。
+  page.window.emit('wheel', { target: viewport });
+  viewport.nativeScroll(930);
+  page.clock.advance(500);
+  assert.equal(viewport.scrollTop, 930);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+  assert.equal(page.messages.at(-1).payload.stepIndex, 44);
+  assert.equal(page.messages.at(-1).payload.scrollTop, 930);
+});
+
+test('贴底会话（含重排先发 scroll）、纯高度增高、小幅抖动与折叠状态均不误触或覆盖', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { clientWidth: 1000 });
+  mount(page, { a: position('a', { isAtBottom: true }) });
+  page.clock.advance(500);
+  // 贴底会话变窄时即使 ResizeObserver 前先触发了停在旧 scrollTop 的 scroll，也不能覆盖贴底记录或触发回拉。
+  viewport.clientWidth = 550;
+  viewport.scrollHeight = 2900;
+  viewport.setSteps([[30, 420, 140], [42, 700, 140]]);
+  viewport.nativeScroll(1750);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').positions.a.isAtBottom, true);
+  assert.deepEqual(page.messages, []);
+  assert.deepEqual(viewport.calls, []);
+
+  // 切换到非贴底锚点并验证纯高度增长、<2px 抖动、1px 累计步进与折叠边界。
+  viewport.setSteps([[42, 420, 140], [43, 560, 140]]);
+  page.window.emit('wheel', { target: viewport });
+  viewport.nativeScroll(432);
+  page.clock.advance(300);
+  viewport.calls.length = 0;
+
+  viewport.scrollHeight += 300;
+  viewport.resizeContent();
+  page.clock.advance(500);
+  assert.deepEqual(viewport.calls, []);
+
+  // <2px 抖动忽略；连续 1px 步进累计达到 2px 时触发保锚。
+  viewport.resizeViewport(551, { scrollHeight: 3200, steps: [[42, 460, 140]] });
+  page.clock.advance(500);
+  assert.deepEqual(viewport.calls, []);
+  viewport.resizeViewport(552, { scrollHeight: 3200, steps: [[42, 460, 140]] });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 472);
+  page.clock.advance(500);
+  viewport.calls.length = 0;
+
+  // 零宽（即使 getBoundingClientRect 带边框宽度）和过小高度折叠均忽略。
+  viewport.getBoundingClientRect = () => ({ top: viewport.top, bottom: viewport.top + viewport.clientHeight, width: 16 });
+  viewport.resizeViewport(0, { clientHeight: 350, steps: [[42, 900, 140]] });
+  page.clock.advance(500);
+  viewport.resizeViewport(400, { clientHeight: 40, steps: [[42, 900, 140]] });
+  page.clock.advance(500);
+  assert.deepEqual(viewport.calls, []);
+});
+
+test('主窗变窄时若目标步骤未挂载，不触发滚顶翻页而改用比例兜底', () => {
+  const { page, viewport } = mountAnchoredPanel(350);
+  const ratio = page.command('snapshot').positions.a.scrollRatio;
+  viewport.calls.length = 0;
+
+  viewport.resizeViewport(550, { scrollHeight: 2900, steps: [[60, 100, 140]] });
+  page.clock.advance(500);
+  assert.ok(viewport.calls.every((call) => call.top !== 0));
+  assert.equal(viewport.scrollTop, ratio * (2900 - 350));
+});
+
+test('小幅溢出变宽暂消溢出后护航窗口内不覆写原锚点，再次变窄仍可拉回', () => {
+  const { page, viewport } = mountAnchoredPanel(5, { scrollHeight: 365, clientHeight: 350, steps: [[42, 0, 100]] },
+    { bottomThresholdPx: 5 });
+  // 变宽后暂消溢出并触发 scrollTop = 0 的浏览器 scroll，护航期间不应覆盖原有 step 42。
+  viewport.resizeViewport(1200, { scrollHeight: 350, steps: [[42, 0, 80]] });
+  viewport.nativeScroll(0);
+  page.clock.advance(32);
+  assert.equal(page.command('snapshot').positions.a.stepIndex, 42);
+  assert.deepEqual(page.messages, []);
+
+  // 窗口再次变窄恢复溢出后，仍能回到步骤 42。
+  viewport.resizeViewport(800, { scrollHeight: 500, steps: [[30, 0, 120], [42, 120, 100]] });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 125);
+});
+
+function buildWrappedLongStep(step, { viewport, offset, makeEl, createTextNode }) {
+  const para1Height = () => (viewport.clientWidth <= 600 ? 1120 : 560);
+  const charsPerLine = () => (viewport.clientWidth <= 600 ? 25 : 50);
+  const lineHeight = 20;
+  const textContent = 'A'.repeat(1000);
+
+  const sticky = makeEl('div');
+  sticky.style.position = 'sticky';
+  sticky.getBoundingClientRect = () => ({ top: viewport.top, bottom: viewport.top + 32, width: viewport.clientWidth, height: 32 });
+
+  const para1 = makeEl('p', {}, { tagName: 'P' });
+  para1.getBoundingClientRect = () => {
+    const top = viewport.top + offset + 40 - viewport.scrollTop;
+    const height = para1Height();
+    return { top, bottom: top + height, width: viewport.clientWidth, height };
+  };
+  const para1Text = createTextNode('P'.repeat(400), (start, end) => {
+    const top = viewport.top + offset + 40 - viewport.scrollTop;
+    const height = para1Height();
+    return start >= end ? { top: 0, bottom: 0, width: 0, height: 0 }
+      : { top, bottom: top + height, width: viewport.clientWidth, height };
+  });
+  para1.append(para1Text);
+
+  const para2 = makeEl('p', {}, { tagName: 'P' });
+  const para2Top = () => viewport.top + offset + 40 + para1Height() - viewport.scrollTop;
+  para2.getBoundingClientRect = () => {
+    const top = para2Top();
+    const lines = Math.ceil(textContent.length / charsPerLine());
+    const height = lines * lineHeight;
+    return { top, bottom: top + height, width: viewport.clientWidth, height };
+  };
+  const para2Text = createTextNode(textContent, (start, end) => {
+    if (start >= end) return { top: 0, bottom: 0, width: 0, height: 0 };
+    const perLine = charsPerLine();
+    const firstLine = Math.floor(start / perLine);
+    const lastLine = Math.floor((end - 1) / perLine);
+    const baseTop = para2Top();
+    const top = baseTop + firstLine * lineHeight;
+    const bottom = baseTop + (lastLine + 1) * lineHeight;
+    return { top, bottom, width: viewport.clientWidth, height: bottom - top };
+  });
+  para2.append(para2Text);
+  step.append(sticky, para1, para2);
+}
+
+test('长步骤中段阅读时打开侧栏，视窗可见第一行钉死原字符偏移而非步骤顶部', () => {
+  const { page, viewport } = mountAnchoredPanel(1004, {
+    clientWidth: 1000, scrollHeight: 2500,
+    steps: [[42, 200, 2000, buildWrappedLongStep]],
+  });
+
+  // 宽度缩窄到 550：步骤 42 顶部仍在 200，但 para1 从 560 增高到 1120，且 para2 前 500 字从 200 增高到 400。
+  // 原先位于 y=1000（viewportTop - 4px）的 char 500 现被推到 y=1760，scrollTop 应精确定位到 1764。
+  viewport.resizeViewport(550, { scrollHeight: 4100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1764);
+  page.clock.advance(500);
+  assert.equal(page.command('snapshot').panels[0].phase, 'idle');
+
+  // 关闭侧栏恢复宽屏，char 500 回到 y=1000，scrollTop 应准确回归 1004。
+  viewport.resizeViewport(1000, { scrollHeight: 2500 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1004);
+});
+
+test('恢复收敛后未手动滚动但外部点击打开侧栏时，依然钉死当前可见第一行且不误写盘', () => {
+  const page = createPage();
+  const sidebarBtn = page.addSidebar();
+  const { viewport } = page.addPanel('a', {
+    clientWidth: 1000, scrollHeight: 2500,
+    steps: [[42, 200, 2000, buildWrappedLongStep]],
+  });
+  mount(page, { a: position('a', { stepIndex: 42, offsetFromViewportTop: -804, scrollTop: 1004, scrollHeight: 2500 }) });
+  page.clock.advance(500);
+  assert.equal(viewport.scrollTop, 1004);
+  assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+
+  // 即使期间发生了被 awaitingUserScroll 拦住的原生漂移跟底，外部点击也不得用漂移后的底部行覆盖原行锚点。
+  viewport.nativeScroll(2150);
+  page.window.emit('pointerdown', { target: sidebarBtn });
+  viewport.resizeViewport(550, { scrollHeight: 4100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1764);
+  assert.deepEqual(page.messages, []);
+});
+
+test('跳过注释、fixed、隐藏节点与 display:contents 包装，且 0x0 隐藏锚点回退到步骤兜底', () => {
+  const page = createPage();
+  let imgVisible = true;
+  let imgOffset = 700;
+  const { viewport } = page.addPanel('a', {
+    clientWidth: 1000, scrollHeight: 2500,
+    steps: [[42, 200, 2000, (step, { viewport: vp, makeEl, createComment }) => {
+      const comment = createComment('$');
+      const fixed = makeEl('div');
+      fixed.style.position = 'fixed';
+      fixed.getBoundingClientRect = () => ({ top: vp.top, bottom: vp.top + 36, width: vp.clientWidth, height: 36 });
+      const hidden = makeEl('div');
+      hidden.style.display = 'none';
+      hidden.getBoundingClientRect = () => ({ top: vp.top, bottom: vp.top + 40, width: vp.clientWidth, height: 40 });
+      const invis = makeEl('div');
+      invis.style.visibility = 'hidden';
+      invis.getBoundingClientRect = () => ({ top: vp.top, bottom: vp.top + 40, width: vp.clientWidth, height: 40 });
+
+      const contents = makeEl('div');
+      contents.style.display = 'contents';
+      contents.getBoundingClientRect = () => ({ top: 0, bottom: 0, width: 0, height: 0 });
+      const img = makeEl('img', {}, { tagName: 'IMG' });
+      img.getBoundingClientRect = () => (imgVisible
+        ? { top: vp.top + imgOffset - vp.scrollTop, bottom: vp.top + imgOffset - vp.scrollTop + 180, width: 320, height: 180 }
+        : { top: 0, bottom: 0, width: 0, height: 0 });
+      contents.append(img);
+      step.append(comment, fixed, hidden, invis, contents);
+    }]],
+  });
+  mount(page);
+  page.window.emit('wheel', { target: viewport });
+  viewport.nativeScroll(710);
+  page.clock.advance(300);
+  page.messages.length = 0;
+
+  // 先验证正常跳过滤镜并按 display:contents 内的 IMG 钉死。
+  imgOffset = 1000;
+  viewport.resizeViewport(550, { scrollHeight: 3100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 1010);
+  page.clock.advance(500);
+
+  // 若先前锚定的 IMG 变为 display:none（0x0 矩形），应退回步骤锚点而非误跳回 top=0。
+  imgVisible = false;
+  viewport.resizeViewport(500, { scrollHeight: 3100 });
+  page.clock.advance(32);
+  assert.equal(viewport.scrollTop, 710);
+});
+
+test('清盘无记录时即使外部点击且处于非贴底位置，重排也不干预', () => {
+  const { page, viewport } = mountAnchoredPanel(710);
+  const sidebarBtn = page.addSidebar();
+  page.command('clear', { all: true });
+  viewport.calls.length = 0;
+  page.window.emit('pointerdown', { target: sidebarBtn });
+  viewport.resizeViewport(550, { scrollHeight: 2900, steps: [[42, 700, 140]] });
+  page.clock.advance(500);
+  assert.deepEqual(viewport.calls, []);
+  assert.deepEqual(page.messages, []);
+});

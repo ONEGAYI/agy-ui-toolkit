@@ -10,6 +10,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   const viewportPath = '[data-autoscroll-overlay-host] > ' + viewportSelector;
   const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space', ' ']);
   const inputs = ['wheel', 'pointerdown', 'touchstart', 'keydown'];
+  const mediaTags = new Set(['IMG', 'SVG', 'CANVAS', 'VIDEO', 'HR', 'IFRAME', 'INPUT', 'TEXTAREA']);
   const bindings = new Map();
   const userTouchedPanels = new WeakSet();
   const positions = new Map(Object.entries(initialPositions));
@@ -26,6 +27,11 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     const { scrollTop, scrollHeight, clientHeight } = viewport;
     return { scrollTop: Math.max(0, scrollTop), scrollHeight, clientHeight };
   };
+  const measureWidth = (viewport) => {
+    if (!viewport?.isConnected || viewport.clientHeight < 50) return null;
+    const width = Number.isFinite(viewport.clientWidth) ? viewport.clientWidth : viewport.getBoundingClientRect?.().width;
+    return Number.isFinite(width) && width > 0 ? width : null;
+  };
   const steps = (viewport) => viewport.querySelectorAll('[data-step-index]');
   const findViewport = (panel) => panel.querySelector(viewportPath) || panel.querySelector(viewportSelector);
   const indexOfStep = (node) => {
@@ -37,6 +43,132 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     const { top, bottom } = node.getBoundingClientRect();
     return { stepIndex, top, bottom };
   };
+  const styleOf = (node) => (typeof getComputedStyle === 'function' ? getComputedStyle(node) : null);
+  const elemOf = (node) => (node?.nodeType === 3 ? node.parentNode : node);
+  const rectHeight = (rect) => rect.height ?? Math.max(0, (rect.bottom ?? 0) - (rect.top ?? 0));
+  const rectWidth = (rect) => rect.width ?? Math.max(0, (rect.right ?? 0) - (rect.left ?? 0));
+  const isEmptyRect = (rect) => !rect || (rectHeight(rect) <= 0 && rectWidth(rect) <= 0);
+  const isAttachedToViewport = (viewport, node) => {
+    const host = elemOf(node);
+    return Boolean(host?.isConnected && viewport.contains(host));
+  };
+
+  const charRect = (range, textNode, index) => {
+    const text = textNode.nodeValue;
+    const code = text.charCodeAt(index);
+    if (code >= 0xdc00 && code <= 0xdfff) return null;
+    const end = Math.min(text.length, index + (code >= 0xd800 && code <= 0xdbff ? 2 : 1));
+    range.setStart(textNode, index);
+    range.setEnd(textNode, end);
+    return range.getBoundingClientRect();
+  };
+
+  function findFirstVisibleTextChar(textNode, viewportTop, viewportBottom) {
+    const text = textNode.nodeValue;
+    if (!text || !/\S/.test(text) || typeof document.createRange !== 'function') return null;
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const box = range.getBoundingClientRect();
+    if (!box || rectHeight(box) <= 0 || box.bottom <= viewportTop + 4 || box.top >= viewportBottom) return null;
+
+    let lo = 1;
+    let hi = text.length;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, mid);
+      const rect = range.getBoundingClientRect();
+      if (rect && rectHeight(rect) > 0 && rect.bottom > viewportTop + 4) {
+        best = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    if (best < 1) return null;
+
+    let start = best - 1;
+    if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start--;
+    for (let i = start; i < text.length; i++) {
+      const rect = charRect(range, textNode, i);
+      if (rect && rectHeight(rect) > 0 && rect.bottom > viewportTop + 4) {
+        return { kind: 'range', node: textNode, charIndex: i, offsetFromViewportTop: rect.top - viewportTop };
+      }
+    }
+    return null;
+  }
+
+  function captureLineAnchor(viewport) {
+    const vpRect = viewport?.getBoundingClientRect?.();
+    if (!vpRect || !viewport.isConnected) return null;
+    const viewportTop = vpRect.top;
+    const viewportBottom = vpRect.bottom ?? (viewportTop + viewport.clientHeight);
+
+    function walk(node) {
+      if (!node) return null;
+      if (node.nodeType === 3) return findFirstVisibleTextChar(node, viewportTop, viewportBottom);
+      // React DOM 的 childNodes 常含 Comment 等非元素节点，传给 getComputedStyle 会抛 TypeError。
+      if (node.nodeType !== 1) return null;
+      const style = node === viewport ? null : styleOf(node);
+      if (style && (style.display === 'none' || style.visibility === 'hidden'
+        || style.position === 'sticky' || style.position === 'fixed')) return null;
+      const contents = style?.display === 'contents';
+      const rect = node === viewport || contents ? null : node.getBoundingClientRect?.();
+      if (rect) {
+        if (isEmptyRect(rect)) return null;
+        if (rect.bottom <= viewportTop + 4 || rect.top >= viewportBottom) return null;
+      }
+      const children = node.childNodes ?? node.children;
+      if (children?.length) {
+        for (const child of children) {
+          const hit = walk(child);
+          if (hit) return hit;
+        }
+      }
+      if (node !== viewport && rect && rectHeight(rect) > 0 && rect.bottom > viewportTop + 4
+        && (mediaTags.has(node.tagName) || (!children?.length && node.hasAttribute?.('data-step-index')))) {
+        return { kind: 'element', node, offsetFromViewportTop: rect.top - viewportTop };
+      }
+      return null;
+    }
+
+    let fallbackStep = null;
+    let hasSteps = false;
+    for (const step of steps(viewport)) {
+      hasSteps = true;
+      const index = indexOfStep(step);
+      if (index === null) continue;
+      const rect = step.getBoundingClientRect();
+      if (!isAnchorCandidateVisible(rect, viewportTop)) continue;
+      fallbackStep ??= { kind: 'element', node: step, offsetFromViewportTop: rect.top - viewportTop };
+      if (rect.top >= viewportBottom) break;
+      const hit = walk(step);
+      if (hit) return hit;
+    }
+    if (fallbackStep) return fallbackStep;
+    return hasSteps ? null : walk(viewport);
+  }
+
+  function measureLineAnchor(viewport, anchor, metrics) {
+    if (!anchor || !isAttachedToViewport(viewport, anchor.node)) return null;
+    const vpRect = viewport.getBoundingClientRect?.();
+    if (!vpRect) return null;
+    let rect;
+    if (anchor.kind === 'range') {
+      if (typeof document.createRange !== 'function') return null;
+      const text = anchor.node.nodeValue;
+      if (!text || anchor.charIndex >= text.length) return null;
+      rect = charRect(document.createRange(), anchor.node, anchor.charIndex);
+      if (isEmptyRect(rect)) rect = elemOf(anchor.node)?.getBoundingClientRect?.();
+    } else {
+      rect = anchor.node.getBoundingClientRect?.();
+    }
+    if (isEmptyRect(rect)) return null;
+    const max = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+    const top = Math.max(0, Math.min(metrics.scrollTop + (rect.top - vpRect.top) - anchor.offsetFromViewportTop, max));
+    return { action: 'scroll_to_anchor', top };
+  }
 
   function prune() {
     if (positions.size <= options.maxSavedConversations) return;
@@ -64,6 +196,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       if (isAnchorCandidateVisible(rect, viewportTop)) break;
     }
     const anchor = pickTopAnchor(viewportTop, candidates);
+    binding.lineAnchor = captureLineAnchor(viewport);
     const maxTop = metrics.scrollHeight - metrics.clientHeight;
     const record = {
       cascadeId, isAtBottom: computeIsAtBottom(metrics, options.bottomThresholdPx),
@@ -110,7 +243,8 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   }
 
   function onScroll(binding) {
-    if (binding.restore || binding.awaitingUserScroll || disposed || unloading || isProgrammatic(binding)) return;
+    if (binding.restore || disposed || unloading || isProgrammatic(binding)) return;
+    if (syncWidthChange(binding) || binding.awaitingUserScroll) return;
     binding.skipCapture = false;
     // 缓存立即采样，桥接限频；React 可以在下一条滚动事件后立刻卸载旧 DOM。
     takeSnapshot(binding);
@@ -137,14 +271,16 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   }
 
   class RestoreSession {
-    constructor(binding, saved) {
+    constructor(binding, saved, mode = 'restore', lineAnchor = null) {
       this.binding = binding;
       this.saved = saved;
+      this.mode = mode;
+      this.lineAnchor = lineAnchor;
       this.phase = 'waiting';
       this.deadline = now() + options.restoreWindowMs;
       this.probes = 0;
       this.noProgress = 0;
-      this.historyExhausted = false;
+      this.historyExhausted = mode === 'resize';
       this.waitingForSteps = false;
       this.stableSince = null;
       this.children = new Set();
@@ -166,6 +302,14 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       for (const child of this.children) if (!current.has(child)) this.resize.unobserve(child);
       for (const child of current) if (!this.children.has(child)) this.resize.observe(child);
       this.children = current;
+    }
+
+    onWidthChange(time) {
+      if (this.phase === 'idle') return;
+      if (this.phase !== 'history') this.deadline = Math.max(this.deadline, time + options.restoreWindowMs);
+      this.stableSince = null;
+      this.arm(this.deadline);
+      this.schedule();
     }
 
     schedule() {
@@ -257,7 +401,8 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       if (!options.autoPaginateHistory || this.probes >= options.maxPaginateSteps
         || this.noProgress >= 2 || (this.phase === 'history' && time >= this.deadline)) this.historyExhausted = true;
       snapshot.autoPaginateHistory = !this.historyExhausted && (this.phase !== 'settling' || this.waitingForSteps);
-      const result = computeRestoreTarget(this.saved, snapshot);
+      const lineResult = this.mode === 'resize' ? measureLineAnchor(binding.viewport, this.lineAnchor, metrics) : null;
+      const result = lineResult ?? computeRestoreTarget(this.saved, snapshot);
       if (result.action === 'paginate_up') {
         this.paginate(snapshot, time);
         return;
@@ -270,7 +415,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
         this.phase = 'settling';
         this.deadline = time + options.restoreWindowMs;
         this.stableSince = null;
-        this.waitingForSteps = this.saved.stepIndex != null && this.probes === 0;
+        this.waitingForSteps = this.mode !== 'resize' && this.saved?.stepIndex != null && this.probes === 0;
       }
       // 视口先有溢出不代表历史已加载；先定位兜底，等首批步骤再决定是否翻页。
       this.waitingForSteps &&= !this.historyExhausted && snapshot.minStepIndex === null;
@@ -293,7 +438,12 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       if (this.phase === 'idle') return;
       this.phase = 'idle';
       this.binding.lastRestoreReason = reason;
-      if (reason === 'settled' || reason === 'timeout' || reason === 'no_overflow' || reason === 'no_target') {
+      if (this.mode === 'restore' && (reason === 'settled' || reason === 'timeout') && !this.saved?.isAtBottom
+        && measureWidth(this.binding.viewport) !== null) {
+        this.binding.lineAnchor = captureLineAnchor(this.binding.viewport);
+      }
+      if (this.mode !== 'resize'
+        && (reason === 'settled' || reason === 'timeout' || reason === 'no_overflow' || reason === 'no_target')) {
         this.binding.awaitingUserScroll = true;
       }
       if (this.binding.restore === this) this.binding.restore = null;
@@ -304,8 +454,43 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     }
   }
 
+  const anchorRecord = (binding) => {
+    const saved = positions.get(binding.cascadeId);
+    return saved && !saved.isAtBottom ? saved : null;
+  };
+
+  function syncWidthChange(binding) {
+    if (disposed || unloading || !options.enabled) return false;
+    const width = measureWidth(binding.viewport);
+    if (width === null) return false;
+    if (binding.lastWidth === null) {
+      binding.lastWidth = width;
+      return false;
+    }
+    // 比较上次已确认宽度而非逐帧覆盖，避免动画或慢速拖拽按 1px 步进时漏检。
+    if (Math.abs(width - binding.lastWidth) < 2) return false;
+    binding.lastWidth = width;
+    if (binding.restore) {
+      binding.restore.onWidthChange(now());
+      return true;
+    }
+    const saved = anchorRecord(binding);
+    if (saved) binding.restore = new RestoreSession(binding, saved, 'resize', binding.lineAnchor);
+    // 只要伴随有效宽度变化，就拦住当帧可能漂移的 scroll 采样，避免覆盖贴底/空记录或原锚点。
+    return true;
+  }
+
+  const viewportResizeObserver = new ResizeObserver((entries) => {
+    if (disposed || !options.enabled || !Array.isArray(entries)) return;
+    for (const entry of entries) {
+      const binding = bindings.get(entry.target);
+      if (binding) syncWidthChange(binding);
+    }
+  });
+
   function unbind(binding, save) {
     binding.viewport.removeEventListener('scroll', binding.scroll);
+    viewportResizeObserver.unobserve(binding.viewport);
     binding.restore?.cancel('unbound');
     if (save) flush(binding, false);
     else clearSaveTimers(binding);
@@ -313,10 +498,14 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
   }
 
   function bind(viewport, panel, cascadeId) {
-    const binding = { viewport, panel, cascadeId, restore: null, pending: null, publishedAt: -Infinity, skipCapture: true };
+    const binding = {
+      viewport, panel, cascadeId, restore: null, pending: null, publishedAt: -Infinity, skipCapture: true,
+      lastWidth: measureWidth(viewport),
+    };
     binding.scroll = () => onScroll(binding);
     bindings.set(viewport, binding);
     viewport.addEventListener('scroll', binding.scroll, { passive: true });
+    viewportResizeObserver.observe(viewport);
     const touchedPanel = userTouchedPanels.delete(panel);
     const touchedViewport = userTouchedPanels.delete(viewport);
     const saved = positions.get(cascadeId);
@@ -368,6 +557,8 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     binding.restore?.cancel('user_input');
     binding.awaitingUserScroll = false;
     binding.programmatic = undefined;
+    const width = measureWidth(binding.viewport);
+    if (width !== null) binding.lastWidth = width;
   }
 
   function rememberInput(panel, viewport) {
@@ -375,9 +566,20 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     if (viewport) userTouchedPanels.add(viewport);
   }
 
+  function refreshLineAnchors() {
+    if (disposed || unloading || !options.enabled) return;
+    for (const binding of bindings.values()) {
+      if (binding.restore || binding.awaitingUserScroll || !anchorRecord(binding)) continue;
+      const width = measureWidth(binding.viewport);
+      if (width === null || binding.lastWidth === null || Math.abs(width - binding.lastWidth) >= 2) continue;
+      binding.lineAnchor = captureLineAnchor(binding.viewport);
+    }
+  }
+
   function onInput(event) {
     if (!options.enabled) return;
     const keyboard = event.type === 'keydown';
+    if (event.type === 'pointerdown' || keyboard) refreshLineAnchors();
     if (keyboard && !scrollKeys.has(event.code) && !scrollKeys.has(event.key)) return;
     const panel = event.target?.closest?.(panelSelector);
     if (panel) {
@@ -413,6 +615,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
     scanTimer = undefined;
     mainObserver.disconnect();
     rootObserver.disconnect();
+    viewportResizeObserver.disconnect();
     scanRoot = fallbackRoot = undefined;
     for (const binding of bindings.values()) unbind(binding, save);
   }
@@ -444,6 +647,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
           binding.restore?.cancel('cleared');
           clearSaveTimers(binding);
           binding.pending = binding.published = null;
+          binding.lineAnchor = null;
           binding.publishedAt = -Infinity;
           binding.skipCapture = true;
         }
