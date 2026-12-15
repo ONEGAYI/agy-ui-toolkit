@@ -1,4 +1,4 @@
-# AGY 2.36.0 CDP 架构与滚动恢复
+# AGY 2.36.0–2.39.0 CDP 架构与滚动恢复
 
 ## 发现、筛选与窗口生命周期
 
@@ -56,7 +56,21 @@ Antigravity 的 `ConversationService` 与 `conversation_summaries.db` 均不返�
 等待、翻页和定位期间，相关面板内的用户输入、面板解绑或清缓存均可立即中止。
 ```
 
-AGY 按 `key=cascadeId` 重建视口。原生 `useLayoutEffect` 立即滚底；当距离底部仍在约 70px 内，原生 `ResizeObserver` 也会继续跟底。`scroll-keeper` 结合 `ResizeObserver`（视口及直接子节点）、`MutationObserver` 和逐帧校正，在 `restoreWindowMs` 内维持锚点偏移。目标距底不超过 `bottomThresholdPx` 时，即使已静默 `settleMs` 也继续校正。恢复收敛、超时，或因无溢出、无可用目标而结束后，只有该面板收到用户输入才恢复采集。
+### AGY 2.39.0 如何解除跟底
+
+AGY 按 `key=cascadeId` 重建视口。2.36.0 的原生 `ResizeObserver` 在距底约 70px 内继续跟底。2.39.0 的 `useAutoScroll` 改用黏性状态 `isFollowing`，挂载时默认为 `true`。只要仍在跟底，`useLayoutEffect` 和观察内容、视口的 `ResizeObserver` 都会立即滚到底部，不再检查距离。只有视口的 `scroll` 回调看到负位移（`pa = scrollTop - lastScrollTop < 0`）且未命中防误触守卫 `na`，才会解除跟底。
+
+在 `requestAnimationFrame` 中跳到锚点后，原生 `scroll` 可能要到下一帧才送达。同帧的 `ResizeObserver` 若先把视口拉回底部并更新 `lastScrollTop`，下一帧回调看到的就是 `pa === 0`。持续重排会让恢复反复跳转，直到默认的 1500ms 窗口超时。
+
+`RestoreSession.jump()` 先把请求位置 `top` 限制在视口当前可滚动的范围内，得到实际目标 `target`。这样，即使内容在测量后收缩，也不会把浏览器的正常截断误判为反拉。
+
+1. **抢在跟底前通知**：每次 `scrollTo({ top, behavior: 'instant' })` 后，用 `viewport.dispatchEvent(new Event('scroll'))` 同步通知宿主。缺少 `Event` 或 `dispatchEvent` 任一事件 API 时，跳过同步通知与微跳。恢复期间本模块的 `onScroll` 由 `binding.restore` 拦截，不采集这些跳转，也不模拟滚轮等用户输入。
+2. **让首跳产生负位移**：尚未解除跟底且起点 `before <= target + 1` 时，若目标下方还有至少 4px 空间，先跳到 `target + 4` 再回到目标。翻页离开顶部哨兵的 `lifting` 跳转和 `resize` 模式不做微跳。若下一帧目标步骤已出现，正常定位仍可微跳。同步通知向上位移后，若误差在 2px 内，就标记本次恢复已解除跟底，后续校正不再微跳。
+3. **只重试一次**：若视口近期没有用户输入，`maxScrollTop < lastMaxScrollTop` 或 `clientWidth !== lastClientWidth` 都会触发 `na`。宿主保留跟底状态，刷新最大滚动位置和宽度基线，并同步弹回底部。若通知后误差仍大于 2px，非 `resize` 模式在本次 `jump()` 内只再跳到目标并通知一次。仍有偏差时交回原有逐帧校正。
+
+### 锚点校正与让权
+
+`scroll-keeper` 结合 `ResizeObserver`（视口及直接子节点）、`MutationObserver` 和逐帧校正，在 `restoreWindowMs` 内维持锚点偏移。目标距底不超过模块自己的 `bottomThresholdPx` 时，即使已静默 `settleMs` 也继续校正。恢复收敛、超时，或因无溢出、无可用目标而结束后，只有该面板收到用户输入才恢复采集。
 
 稳态浏览期间，`scroll-keeper` 还会持续监听已绑定视口的宽度变化（忽略高度增长、零宽折叠与 `<2px` 抖动）。在滚动采样、恢复收敛及（处于非贴底且可采集状态时的）`pointerdown` / `keydown` 预触发时，于页内内存记录视窗顶部首个可见行字符级 `Range`（跳过 `sticky`/`fixed`、隐藏节点、非元素注释节点与空白占位，无文本时退回首个可见媒体或步骤叶节点，不采集也不落盘任何消息文本）。当打开/关闭侧栏或拖拽分屏导致主视口宽度变化且已有非贴底记录时，以 `resize` 模式优先按该内存行锚点钉死视窗可见第一行（节点失效或折叠为 `0×0` 时退回 `stepIndex`/比例兜底，不触发滚顶历史翻页、不改动 `awaitingUserScroll` 与磁盘快照），并拦住伴随重排触发的漂移 `scroll` 采样。
 

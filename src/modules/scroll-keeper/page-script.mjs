@@ -281,6 +281,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       this.probes = 0;
       this.noProgress = 0;
       this.historyExhausted = mode === 'resize';
+      this.followDisengaged = mode === 'resize';
       this.waitingForSteps = false;
       this.stableSince = null;
       this.children = new Set();
@@ -330,9 +331,33 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       }, Math.max(0, deadline - now()));
     }
 
-    jump(top) {
-      this.binding.programmatic = { top, until: now() + 200 };
-      this.binding.viewport.scrollTo({ top, behavior: 'instant' });
+    jump(top, { overshoot = true } = {}) {
+      const { viewport } = this.binding;
+      const before = viewport.scrollTop;
+      // 从测量锚点到实际跳转之间内容可能收缩，按当前可达位置判断是否被反拉。
+      const max = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      const target = Math.max(0, Math.min(top, max));
+      const upward = before > target + 1;
+      const settled = () => Math.abs(viewport.scrollTop - target) <= 2;
+      const canNotify = typeof Event === 'function' && typeof viewport.dispatchEvent === 'function';
+      const canOvershoot = canNotify && overshoot && target + 4 <= max;
+
+      // AGY 2.39 的 ResizeObserver 会在原生 scroll 前跟底，须让宿主在本帧先看到位移。
+      const notify = () => {
+        if (canNotify) viewport.dispatchEvent(new Event('scroll'));
+      };
+      const move = (position) => {
+        this.binding.programmatic = { top: position, until: now() + 200 };
+        viewport.scrollTo({ top: position, behavior: 'instant' });
+        notify();
+      };
+
+      // 只有向上的位移才能解除跟底；初始位置偏上时先越过目标再回跳。
+      if (!this.followDisengaged && !upward && canOvershoot) move(target + 4);
+      move(target);
+      // 收缩或改宽时宿主可能同步弹回并刷新基线；只重试一次，避免与外部监听器互拉。
+      if (this.mode !== 'resize' && !settled()) move(target);
+      if (canNotify && settled() && (upward || canOvershoot)) this.followDisengaged = true;
     }
 
     describe(metrics) {
@@ -356,7 +381,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
       if (snapshot.scrollTop <= 2 && !this.lifting) {
         // 仍在顶部时先离开哨兵一帧，下一次 top=0 才能重新触发 IntersectionObserver。
         this.lifting = true;
-        this.jump(Math.min(snapshot.clientHeight, snapshot.scrollHeight - snapshot.clientHeight));
+        this.jump(Math.min(snapshot.clientHeight, snapshot.scrollHeight - snapshot.clientHeight), { overshoot: false });
         this.arm(this.deadline);
         this.schedule();
         return;
@@ -407,6 +432,7 @@ function mountScrollKeeper({ config = {}, initialPositions = {} } = {}, defaults
         this.paginate(snapshot, time);
         return;
       }
+      this.lifting = false;
       if (result.action === 'skip') {
         this.cancel(result.reason);
         return;
