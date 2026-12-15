@@ -79,6 +79,254 @@ test('恢复窗口内对抗原生反复滚底与高度重排，收敛后不保�
   assert.deepEqual(page.messages, []);
 });
 
+test('仿真 DOM：同步派发保留原始 Event 及其原型属性，window 与全局共用构造器', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a');
+  const event = page.evaluate("new Event('scroll')");
+  let received;
+  viewport.addEventListener('scroll', (value) => { received = value; });
+  assert.equal(viewport.dispatchEvent(event), true);
+  assert.equal(received, event);
+  assert.equal(received.isTrusted, false);
+  assert.equal(page.window.Event, page.evaluate('Event'));
+});
+
+test('仿真 DOM：位置未变不排队，原生滚动取消待发事件，后续程序化滚动仍可合并', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true });
+  const events = [];
+  viewport.addEventListener('scroll', () => events.push(viewport.scrollTop));
+  viewport.scrollTo({ top: viewport.scrollHeight }); // 截断后仍在底部
+  page.clock.advance(16);
+  viewport.scrollTo({ top: 400 });
+  viewport.nativeScroll(500);
+  page.clock.advance(16);
+  viewport.scrollTo({ top: 600 });
+  viewport.scrollTo({ top: 700 });
+  page.clock.advance(16);
+  assert.deepEqual(events, [500, 700]);
+});
+
+// 只模拟 AGY 2.39.0 在没有近期视口输入时的跟底逻辑，原生 scroll 由下一帧派发。
+function simulateAutoScroll(page, viewport) {
+  const state = { isFollowing: true, pulls: 0 };
+  let lastScrollTop = viewport.scrollTop;
+  let lastMaxScrollTop = viewport.scrollHeight - viewport.clientHeight;
+  let lastClientWidth = viewport.clientWidth;
+  function followBottom() {
+    if (!state.isFollowing) return;
+    state.pulls++;
+    viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' });
+    lastScrollTop = viewport.scrollTop;
+  }
+  const ResizeObserver = page.evaluate('ResizeObserver');
+  const observer = new ResizeObserver(followBottom);
+  observer.observe(viewport);
+  observer.observe(viewport.firstElementChild);
+  viewport.addEventListener('scroll', () => {
+    const max = viewport.scrollHeight - viewport.clientHeight;
+    const delta = viewport.scrollTop - lastScrollTop;
+    const guarded = max < lastMaxScrollTop || viewport.clientWidth !== lastClientWidth;
+    lastMaxScrollTop = max;
+    lastClientWidth = viewport.clientWidth;
+    lastScrollTop = viewport.scrollTop;
+    if (delta >= 0) return;
+    if (guarded) followBottom();
+    else state.isFollowing = false;
+  });
+  return state;
+}
+
+function advanceWithReflow(page, viewport) {
+  // 每帧在 rAF 后增加底部间距，跨过整个 1500ms 恢复窗口。
+  for (let frame = 0; frame < 100; frame++) {
+    page.clock.advance(16);
+    viewport.scrollHeight++;
+    viewport.resizeContent();
+  }
+}
+
+test('AGY 2.39.0：首帧在 ResizeObserver 前解除跟底，持续重排也只跳一次', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true });
+  const host = simulateAutoScroll(page, viewport);
+  const saved = position('a');
+  mount(page, { a: saved });
+  advanceWithReflow(page, viewport);
+  const snapshot = page.command('snapshot');
+  assert.deepEqual({
+    ...host, jumps: viewport.calls.length - host.pulls, top: viewport.scrollTop,
+    atBottom: viewport.scrollTop === viewport.scrollHeight - viewport.clientHeight,
+    reason: snapshot.panels[0].lastRestoreReason,
+  }, { isFollowing: false, pulls: 0, jumps: 1, top: 432, atBottom: false, reason: 'settled' });
+  assert.equal(snapshot.positions.a.scrollTop, saved.scrollTop);
+  assert.deepEqual(page.messages, []);
+});
+
+for (const change of ['内容收缩', '视口改宽']) {
+  test(`AGY 2.39.0：${change}触发 na 弹回，刷新基线后同帧重试一次即解除跟底`, () => {
+    const page = createPage();
+    const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 1500 });
+    const host = simulateAutoScroll(page, viewport);
+    if (change === '内容收缩') viewport.scrollHeight -= 100;
+    else viewport.clientWidth -= 100;
+    mount(page, { a: position('a') });
+    page.clock.advance(16);
+    assert.deepEqual(viewport.calls.map(({ top }) => top), [432, viewport.scrollHeight, 432]);
+    assert.deepEqual(host, { isFollowing: false, pulls: 1 });
+    viewport.resizeContent();
+    page.clock.advance(500);
+    assert.equal(viewport.scrollTop, 432);
+    assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+    assert.deepEqual(page.messages, []);
+  });
+}
+
+test('AGY 2.39.0：测量锚点时内容收缩，只跳一次到最新上限，不把截断当作反拉', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 0 });
+  const getRect = viewport.getBoundingClientRect;
+  viewport.getBoundingClientRect = () => {
+    // 读取滚动快照后布局收缩，原目标 432px 已超出新的上限 750 - 350 = 400px。
+    viewport.scrollHeight = 750;
+    return getRect();
+  };
+  mount(page, { a: position('a') });
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls, [{ top: 400, behavior: 'instant' }]);
+  assert.equal(viewport.scrollTop, 400);
+  assert.deepEqual(page.messages, []);
+});
+
+test('AGY 2.39.0：外部监听器始终反拉时，单次 jump 最多同步重试一次', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true });
+  viewport.addEventListener('scroll', () => {
+    assert.ok(viewport.calls.length <= 2, '不应在同帧循环重试');
+    viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+  });
+  mount(page, { a: position('a') });
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [432, 432]);
+  assert.equal(viewport.scrollTop, 1750);
+  assert.deepEqual(page.messages, []);
+});
+
+test('AGY 2.39.0：从顶部恢复先越过目标 4px 再回跳，解除跟底后的校正不再微跳', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 0 });
+  const host = simulateAutoScroll(page, viewport);
+  mount(page, { a: position('a') });
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls, [{ top: 436, behavior: 'instant' }, { top: 432, behavior: 'instant' }]);
+  assert.equal(host.isFollowing, false);
+  viewport.resizeContent();
+  assert.equal(host.pulls, 0);
+  assert.equal(viewport.scrollTop, 432);
+
+  viewport.setSteps([[42, 600]]);
+  page.clock.advance(500);
+  assert.deepEqual(viewport.calls.slice(2), [{ top: 612, behavior: 'instant' }]);
+  assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+  assert.deepEqual(page.messages, []);
+});
+
+test('AGY 2.39.0：翻页 lifting 只离开顶部哨兵一帧，不额外微跳', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 0, steps: [[60, 100]] });
+  const events = [];
+  viewport.addEventListener('scroll', () => events.push(viewport.scrollTop));
+  mount(page, { a: position('a') });
+  page.clock.advance(16);
+  assert.deepEqual(events, [350]);
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [350, 0]);
+  assert.equal(page.command('snapshot').panels[0].phase, 'history');
+  assert.deepEqual(page.messages, []);
+});
+
+test('AGY 2.39.0：lifting 后下一帧目标已出现，向下恢复仍微跳解除跟底', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 0, steps: [[60, 100]] });
+  const host = simulateAutoScroll(page, viewport);
+  mount(page, { a: position('a') });
+  page.clock.advance(16);
+  assert.equal(viewport.scrollTop, 350);
+  assert.equal(host.isFollowing, true);
+
+  // 直接从离开哨兵转入定位，不经过 jump(0)。
+  viewport.setSteps([[42, 420], [60, 600]]);
+  advanceWithReflow(page, viewport);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [350, 436, 432]);
+  assert.deepEqual(host, { isFollowing: false, pulls: 0 });
+  assert.equal(viewport.scrollTop, 432);
+  assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+  assert.deepEqual(page.messages, []);
+});
+
+test('AGY 2.39.0：resize 同步通知但不微跳，反拉后留到下一帧校正', () => {
+  const { page, viewport } = mountAnchoredPanel(432, { asyncScroll: true });
+  const rebound = () => {
+    viewport.removeEventListener('scroll', rebound);
+    viewport.scrollTop = 432;
+  };
+  viewport.addEventListener('scroll', rebound);
+  viewport.resizeViewport(550, { steps: [[42, 700]] });
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [712]);
+  assert.equal(viewport.scrollTop, 432);
+  page.clock.advance(500);
+  assert.equal(viewport.scrollTop, 712);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [712, 712]);
+  assert.deepEqual(page.messages, []);
+});
+
+test('AGY 2.39.0：目标距底不足 4px 不越界，增高后仍能微跳解除跟底', () => {
+  const page = createPage();
+  const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 0, scrollHeight: 785 });
+  const host = simulateAutoScroll(page, viewport);
+  const events = [];
+  viewport.addEventListener('scroll', () => events.push(viewport.scrollTop));
+  mount(page, { a: position('a') });
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [432]);
+  assert.deepEqual(events, [432]);
+  assert.equal(host.isFollowing, true);
+
+  viewport.scrollHeight = 2100;
+  viewport.setSteps([[42, 520]]);
+  page.clock.advance(16);
+  assert.deepEqual(viewport.calls.map(({ top }) => top), [432, 536, 532]);
+  assert.equal(host.isFollowing, false);
+  viewport.resizeContent();
+  page.clock.advance(500);
+  assert.equal(host.pulls, 0);
+  assert.equal(viewport.scrollTop, 532);
+  assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+  assert.deepEqual(page.messages, []);
+});
+
+for (const missing of ['Event', 'dispatchEvent']) {
+  test(`AGY 2.39.0：缺少 ${missing} 时跳过微跳和同步通知，单跳收敛`, () => {
+    const page = createPage();
+    const { viewport } = page.addPanel('a', { asyncScroll: true, scrollTop: 0 });
+    const events = [];
+    viewport.addEventListener('scroll', () => events.push(viewport.scrollTop));
+    if (missing === 'Event') page.evaluate('delete globalThis.Event; delete window.Event');
+    else viewport.dispatchEvent = undefined;
+    mount(page, { a: position('a') });
+    page.clock.advance(16);
+    assert.deepEqual(events, []);
+    assert.equal(viewport.scrollTop, 432);
+    page.clock.advance(500);
+    assert.deepEqual(viewport.calls, [{ top: 432, behavior: 'instant' }]);
+    assert.deepEqual(events, [432]);
+    assert.equal(viewport.scrollTop, 432);
+    assert.equal(page.command('snapshot').panels[0].lastRestoreReason, 'settled');
+    assert.deepEqual(page.messages, []);
+  });
+}
+
 test('锚点距底 58px 时超过 settleMs 仍拦住异步跟底，用户滚轮后才恢复保存', () => {
   const page = createPage();
   const { viewport } = page.addPanel('a', { scrollHeight: 960, steps: [[42, 540]] });

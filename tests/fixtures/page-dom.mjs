@@ -65,8 +65,13 @@ class Events {
     this.listeners.get(name).add(fn);
   }
   removeEventListener(name, fn) { this.listeners.get(name)?.delete(fn); }
+  dispatchEvent(event) {
+    this.emit(event.type, event);
+    return true;
+  }
   emit(name, event = {}) {
-    for (const fn of [...(this.listeners.get(name) ?? [])]) fn({ type: name, target: this, ...event });
+    const payload = event instanceof Event ? event : { type: name, target: this, ...event };
+    for (const fn of [...(this.listeners.get(name) ?? [])]) fn(payload);
   }
   count(name) { return this.listeners.get(name)?.size ?? 0; }
 }
@@ -255,6 +260,7 @@ export function createPage({ host = true } = {}) {
   };
 
   const window = new Events();
+  window.Event = globalThis.Event;
   window.top = window;
   window.innerWidth = 1280;
   window.innerHeight = 800;
@@ -307,7 +313,7 @@ export function createPage({ host = true } = {}) {
   }
 
   const context = vm.createContext({
-    window, document, MutationObserver, ResizeObserver, URLSearchParams,
+    window, document, MutationObserver, ResizeObserver, URLSearchParams, Event: globalThis.Event,
     getComputedStyle: (node) => {
       if (node?.nodeType !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
       return node._computedStyle ?? node.style ?? {};
@@ -370,7 +376,8 @@ export function createPage({ host = true } = {}) {
   }
 
   function addPanel(id, { scrollHeight = 2100, clientHeight = 350, clientWidth = 1000,
-    scrollTop = scrollHeight - clientHeight, decoy = false, wrap = true, steps = [[42, 420], [43, 520]] } = {}) {
+    scrollTop = scrollHeight - clientHeight, asyncScroll = false, decoy = false, wrap = true,
+    steps = [[42, 420], [43, 520]] } = {}) {
     const panel = makeEl('panel', { 'data-cascade-id': id });
     const viewport = makeEl('viewport');
     const content = makeEl('content');
@@ -385,14 +392,27 @@ export function createPage({ host = true } = {}) {
     viewport.getBoundingClientRect = () => ({
       top: viewport.top, bottom: viewport.top + viewport.clientHeight, width: viewport.clientWidth,
     });
-    viewport.nativeScroll = (top) => {
-      viewport.scrollTop = Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight));
+    let scrollTimer;
+    const emitScroll = () => {
+      scrollTimer = undefined;
       viewport.emit('scroll');
     };
+    const scroll = (top, defer) => {
+      const prev = viewport.scrollTop;
+      viewport.scrollTop = Math.max(0, Math.min(top, viewport.scrollHeight - viewport.clientHeight));
+      if (!defer) {
+        clock.clear(scrollTimer);
+        return emitScroll();
+      }
+      // rAF 与同帧 ResizeObserver 都可改位置，同一视口的原生事件合并到下一帧。
+      if (viewport.scrollTop === prev || scrollTimer !== undefined) return;
+      scrollTimer = clock.set(emitScroll, 16);
+    };
+    viewport.nativeScroll = (top) => scroll(top, false);
     viewport.scrollTo = ({ top, behavior }) => {
       const previous = viewport.scrollTop;
       viewport.calls.push({ top, behavior });
-      viewport.nativeScroll(top);
+      scroll(top, asyncScroll);
       viewport.onProgrammaticScroll?.(top, previous);
     };
     const applySteps = (newSteps) => {
